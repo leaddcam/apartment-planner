@@ -27,13 +27,13 @@ const lum = (h) => {
     .reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0)
 }
 const ct = (h) => (lum(h) > 0.3 ? '#1d1a16' : '#ffffff')
-const parea = (pts) =>
-  Math.abs(
-    pts.reduce((a, p, i) => {
-      const q = pts[(i + 1) % pts.length]
-      return a + p[0] * q[1] - q[0] * p[1]
-    }, 0),
-  ) / 2
+const sarea = (pts) =>
+  pts.reduce((a, p, i) => {
+    const q = pts[(i + 1) % pts.length]
+    return a + p[0] * q[1] - q[0] * p[1]
+  }, 0) / 2
+const parea = (pts) => Math.abs(sarea(pts))
+const r1 = (v) => Math.round(v * 10) / 10
 const area = (m) => parea(m.pts) / 10000
 const bb = (pts) => {
   const xs = pts.map((p) => p[0]),
@@ -60,6 +60,124 @@ const dseg = (x, y, a, b) => {
 }
 const edges = (pts) => pts.map((p, i) => [p, pts[(i + 1) % pts.length]])
 const P2 = (pts) => pts.map((p) => p.join(',')).join(' ')
+// A room's walls: index k, ends a and b, direction d, outward normal n, length L, middle c.
+function roomWalls(pts) {
+  const s = Math.sign(sarea(pts)) || 1,
+    W = []
+  pts.forEach((a, k) => {
+    const b = pts[(k + 1) % pts.length],
+      L = Math.hypot(b[0] - a[0], b[1] - a[1])
+    if (L < 1) return
+    const d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L]
+    W.push({ k, a, b, d, n: [d[1] * s, -d[0] * s], L, c: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] })
+  })
+  return W
+}
+// How two parallel walls lie: the gap between their lines, how far they overlap along
+// their length (negative: that far apart) and whether they face each other.
+function wallPair(p, q) {
+  if (Math.abs(p.d[0] * q.d[1] - p.d[1] * q.d[0]) > 0.01) return null
+  const pr = (v) => v[0] * p.d[0] + v[1] * p.d[1],
+    [a0, a1] = [pr(p.a), pr(p.b)].sort((x, y) => x - y),
+    [b0, b1] = [pr(q.a), pr(q.b)].sort((x, y) => x - y),
+    s0 = Math.max(a0, b0),
+    s1 = Math.min(a1, b1)
+  return {
+    gap: Math.abs((q.c[0] - p.c[0]) * p.n[0] + (q.c[1] - p.c[1]) * p.n[1]),
+    ov: s1 - s0,
+    facing: p.n[0] * q.n[0] + p.n[1] * q.n[1] < 0,
+  }
+}
+/* Open rooms. A room split by an open line, like an open-plan kitchen and living room,
+   stays one room for everything about its walls. S.shells holds that room's outline (pts)
+   and its dividing lines (cuts, each through point p running d). Each part is a room in
+   S.rooms of its own, for its name, area, floor and furniture; its `shell` names the
+   outline and its `sig` says which side of each line it lies on. A part's corners always
+   come from the outline: change the outline or a line, then applyShell works them out. */
+const shellOf = (m) => (m?.shell ? S.shells.find((s) => s.id === m.shell) || null : null)
+// The outline that holds a room's walls: its open room's when it is a part of one.
+const geo = (m) => shellOf(m) || m
+// Every outline that has walls: ordinary rooms and open rooms.
+const outlines = (rooms = S.rooms, shells = S.shells) => [...rooms.filter((r) => !r.shell), ...shells]
+const sigKey = (s) =>
+  Object.keys(s || {})
+    .sort()
+    .map((k) => k + (s[k] > 0 ? '+' : '-'))
+    .join()
+// Cuts the outline by each line in turn, within the part that holds the line's point.
+function carve(sh) {
+  const pieces = [{ pts: sh.pts, sig: {} }],
+    chords = []
+  for (const c of sh.cuts) {
+    const i = pieces.findIndex((pc) => pip(c.p[0], c.p[1], pc.pts)),
+      r = i >= 0 && splitPts(pieces[i].pts, c.p, c.d)
+    if (!r) return null
+    const n = [-c.d[1], c.d[0]],
+      side = pip((r.X[0] + r.Y[0]) / 2 + n[0], (r.X[1] + r.Y[1]) / 2 + n[1], r.A) ? 1 : -1,
+      sig = pieces[i].sig
+    pieces.splice(i, 1, { pts: r.A, sig: { ...sig, [c.id]: side } }, { pts: r.B, sig: { ...sig, [c.id]: -side } })
+    chords.push({ c, X: r.X, Y: r.Y })
+  }
+  return { pieces, chords }
+}
+// Gives each part of open room sh its corners. Returns false, changing nothing, when a
+// line no longer fits (a part would vanish or a wall moved past a line).
+function applyShell(sh, rooms = S.rooms) {
+  const cv = carve(sh)
+  if (!cv) return false
+  const zs = rooms.filter((r) => r.shell === sh.id),
+    by = new Map(cv.pieces.map((p) => [sigKey(p.sig), p.pts]))
+  if (zs.some((z) => !by.has(sigKey(z.sig)))) return false
+  for (const z of zs) z.pts = by.get(sigKey(z.sig))
+  // keep each line's point in its middle, so it stays inside as the walls move
+  for (const { c, X, Y } of cv.chords) c.p = [r1((X[0] + Y[0]) / 2), r1((X[1] + Y[1]) / 2)]
+  return true
+}
+// Whether a door or window sits on the wall from a, running d, length L.
+function onWallItem(it, a, d, L) {
+  if (it.t !== 'door' && it.t !== 'window') return false
+  const r = ((it.r || 0) * Math.PI) / 180,
+    c = [it.x + it.w / 2 - a[0], it.y + it.d / 2 - a[1]],
+    t = c[0] * d[0] + c[1] * d[1]
+  return (
+    Math.abs(Math.cos(r) * d[0] + Math.sin(r) * d[1]) > 0.99 &&
+    t > 0 &&
+    t < L &&
+    Math.abs(c[0] * d[1] - c[1] * d[0]) <= it.d / 2 + 8
+  )
+}
+// Where a door or window dragged near a wall sits in it: turned along the wall, with the
+// line it opens on (a door's back edge, a window's middle) on the wall and its ends within
+// the wall. A door swings into the side it came from. null when no wall is near.
+function wallFit(it) {
+  const cx = it.x + it.w / 2,
+    cy = it.y + it.d / 2,
+    oy = it.t === 'door' ? it.d / 2 : 0
+  let best = null
+  for (const m of outlines())
+    for (const w of roomWalls(m.pts)) {
+      const dd = dseg(cx, cy, w.a, w.b)
+      if (w.L >= it.w && dd <= Math.max(it.w, it.d) / 2 + 15 && (!best || dd < best.dd)) best = { w, dd }
+    }
+  if (!best) return null
+  const { w } = best,
+    t = clamp(sn((cx - w.a[0]) * w.d[0] + (cy - w.a[1]) * w.d[1]), it.w / 2, w.L - it.w / 2),
+    P = [w.a[0] + w.d[0] * t, w.a[1] + w.d[1] * t],
+    sd = (cx - w.a[0]) * w.n[0] + (cy - w.a[1]) * w.n[1],
+    into = sd > 0.5 ? w.n : [-w.n[0], -w.n[1]]
+  let deg
+  if (it.t === 'door') deg = (Math.atan2(into[0], -into[1]) * 180) / Math.PI
+  else {
+    // a window keeps whichever of its two ways along the wall is nearer its turn now
+    const a = (Math.atan2(w.d[1], w.d[0]) * 180) / Math.PI,
+      off = ((((it.r || 0) - a) % 360) + 360) % 360
+    deg = off > 90 && off < 270 ? a + 180 : a
+  }
+  const th = (deg * Math.PI) / 180,
+    x = P[0] + oy * Math.sin(th) - it.w / 2,
+    y = P[1] - oy * Math.cos(th) - it.d / 2
+  return { x: r1(x), y: r1(y), r: Math.round(((deg % 360) + 360) % 360 * 10) / 10 }
+}
 function labelPt(pts) {
   const b = bb(pts)
   let best = [b.x + b.w / 2, b.y + b.h / 2],
@@ -92,10 +210,29 @@ const normRoom = (m) => {
   delete m.w
   delete m.h
   if (m.wall === undefined) m.wall = ''
+  delete m.open // from an earlier version
   return m
 }
 const normS = (s) => {
   s.rooms.forEach(normRoom)
+  if (!Array.isArray(s.shells)) s.shells = []
+  // A part whose open room is missing becomes a room of its own, and an open room with
+  // fewer than two parts goes back to being an ordinary room.
+  for (const r of s.rooms)
+    if (r.shell && !s.shells.some((h) => h.id === r.shell)) {
+      delete r.shell
+      delete r.sig
+    }
+  s.shells = s.shells.filter((h) => {
+    const zs = s.rooms.filter((r) => r.shell === h.id)
+    if (zs.length > 1) return true
+    for (const z of zs) {
+      z.pts = h.pts
+      delete z.shell
+      delete z.sig
+    }
+    return false
+  })
   return s
 }
 const fa = (n) => n.toLocaleString('en', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
@@ -315,7 +452,7 @@ function shape(t, w, d, c) {
 
 /* ---------- data ---------- */
 function blank(name = 'My apartment', cur = 'kr') {
-  return { v: 1, sample: false, name, cur, budget: 0, rooms: [], items: [], shop: [], pals: [], boards: [] }
+  return { v: 1, sample: false, name, cur, budget: 0, rooms: [], shells: [], items: [], shop: [], pals: [], boards: [] }
 }
 function sample() {
   const R = (id, name, x, y, w, h, floor, pal = '') => ({
@@ -370,6 +507,7 @@ function sample() {
     name: 'My apartment',
     cur: 'kr',
     budget: 60000,
+    shells: [],
     rooms: [
       {
         ...R('r1', 'Living room', 0, 0, 520, 430, '#d8c09c', 'p1'),
@@ -490,6 +628,11 @@ const ui = {
   sel: null,
   vsel: null,
   hwall: null,
+  mode: null, // 'split' while choosing where to split a room
+  cut: null, // the split it would make now
+  splitOpen: false, // split with an open boundary instead of a wall
+  cutAng: null, // the split line's angle in degrees once turned, else null: along the walls
+  hover: null, // where the pointer last was in split mode, for the preview
   view: null,
   snap: true,
   labels: true,
@@ -520,10 +663,15 @@ function persist() {
 }
 const saveImages = () => save('images', imgCache)
 function change(fn) {
-  hist.push(JSON.stringify(S))
+  const snap = JSON.stringify(S)
+  fn()
+  commit(snap)
+}
+// Records a change already made to S, from the state before it (snap).
+function commit(snap) {
+  hist.push(snap)
   if (hist.length > 120) hist.shift()
   fut = []
-  fn()
   persist()
   render()
 }
@@ -686,14 +834,24 @@ function renderPlan() {
   let s = `<defs><pattern id="g5" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50 0H0V50" fill="none" stroke="var(--grid)" stroke-width="${u}"/></pattern><pattern id="g10" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M100 0H0V100" fill="none" stroke="var(--grid2)" stroke-width="${u}"/></pattern></defs><rect x="${x}" y="${y}" width="${W}" height="${H}" fill="url(#g5)"/><rect x="${x}" y="${y}" width="${W}" height="${H}" fill="url(#g10)"/>`
   for (const m of S.rooms)
     s += `<polygon data-k="room" data-id="${esc(m.id)}" points="${P2(m.pts)}" fill="${okHex(m.floor)}"/>`
-  for (const m of S.rooms)
+  // Walls: around each ordinary room, and around the whole of each open room
+  for (const m of outlines())
     s += `<polygon points="${P2(m.pts)}" fill="none" stroke="var(--wall)" stroke-width="10" stroke-linejoin="miter" stroke-miterlimit="8" pointer-events="none"/>`
-  // Grab bands for the selected room's walls, under the furniture so doors and windows stay clickable
-  if (so && sel.k === 'room')
-    edges(so.pts).forEach(([a, b], i) => {
+  // Open rooms' dividing lines: dots and nothing else
+  const chords = new Map(S.shells.map((sh) => [sh.id, carve(sh)?.chords || []]))
+  for (const ch of chords.values())
+    for (const { X, Y } of ch)
+      s += `<line x1="${X[0]}" y1="${X[1]}" x2="${Y[0]}" y2="${Y[1]}" stroke="var(--wall)" stroke-opacity=".6" stroke-width="${2.5 * u}" stroke-linecap="round" stroke-dasharray="0 ${6 * u}" pointer-events="none"/>`
+  // The selected room's walls (the whole open room's, for a part of one) and dividing lines
+  const G = so && sel.k === 'room' ? geo(so) : null,
+    myChords = G?.cuts ? chords.get(G.id) : []
+  // Grab bands, under the furniture so doors and windows stay clickable
+  if (G && !ui.mode) {
+    edges(G.pts).forEach(([a, b], i) => {
       if (a[0] !== b[0] || a[1] !== b[1])
         s += `<line data-h="w${i}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="transparent" stroke-width="${16 * u}" pointer-events="stroke" style="cursor:${wallCursor(a, b)}"><title>Drag to move this wall in or out</title></line>`
     })
+  }
   const fs = 12 * u
   for (const m of S.rooms) {
     const tc = ct(m.floor),
@@ -704,7 +862,7 @@ function renderPlan() {
   }
   const its = [...S.items].sort((a, b) => (a.t === 'rug' ? 0 : 1) - (b.t === 'rug' ? 0 : 1))
   for (const i of its)
-    s += `<g data-k="item" data-id="${esc(i.id)}" class="fu" transform="translate(${i.x} ${i.y}) rotate(${i.r || 0} ${i.w / 2} ${i.d / 2})" stroke="#2b2622" stroke-width="1.1"><title>${esc(i.n)} · ${Math.round(i.w)} × ${Math.round(i.d)} cm</title>${shape(i.t, i.w, i.d, i.c)}</g>`
+    s += `<g data-k="item" data-id="${esc(i.id)}" class="fu" transform="translate(${i.x} ${i.y}) rotate(${i.r || 0} ${i.w / 2} ${i.d / 2})${i.fx ? ` translate(${i.w} 0) scale(-1 1)` : ''}" stroke="#2b2622" stroke-width="1.1"><title>${esc(i.n)} · ${Math.round(i.w)} × ${Math.round(i.d)} cm</title>${shape(i.t, i.w, i.d, i.c)}</g>`
   if (ui.labels)
     for (const i of its) {
       const rot = Math.round((i.r || 0) / 90) % 2,
@@ -733,9 +891,11 @@ function renderPlan() {
       const bg = i.t === 'bed' ? '#efe7da' : i.c
       s += `<text x="${i.x + i.w / 2}" y="${i.y + i.d / 2 + fs * 0.35}" text-anchor="middle" font-size="${fs}" font-weight="600" fill="${ct(bg)}">${esc(i.n)}</text>`
     }
-  if (so && sel.k === 'room') {
-    const m = so
-    s += `<polygon points="${P2(m.pts)}" fill="none" stroke="var(--acc)" stroke-width="${3 * u}" stroke-linejoin="miter" pointer-events="none"/>`
+  if (G) {
+    const m = G
+    s += `<polygon points="${P2(so.pts)}" fill="none" stroke="var(--acc)" stroke-width="${3 * u}" stroke-linejoin="miter" pointer-events="none"/>`
+    if (m !== so)
+      s += `<polygon points="${P2(m.pts)}" fill="none" stroke="var(--acc)" stroke-opacity=".45" stroke-width="${1.5 * u}" stroke-linejoin="miter" pointer-events="none"/>`
     edges(m.pts).forEach(([a, b], i) => {
       const dx = b[0] - a[0],
         dy = b[1] - a[1],
@@ -769,12 +929,49 @@ function renderPlan() {
     m.pts.forEach((p, i) => {
       s += `<circle data-h="v${i}" cx="${p[0]}" cy="${p[1]}" r="${8 * u}" fill="${ui.vsel === i ? 'var(--acc)' : '#ffffff'}" stroke="var(--acc)" stroke-width="${2.5 * u}"><title>Drag to move this corner, double-click to remove it</title></circle>`
     })
+    // Each dividing line: grabbed anywhere along it to move it, above the furniture since it
+    // crosses the floor, and a handle on a stem from its middle, into the selected part, to turn it
+    myChords.forEach(({ X, Y }, i) => {
+      if (!ui.mode)
+        s += `<line data-h="c${i}" x1="${X[0]}" y1="${X[1]}" x2="${Y[0]}" y2="${Y[1]}" stroke="transparent" stroke-width="${16 * u}" pointer-events="stroke" style="cursor:${wallCursor(X, Y)}"><title>Drag to move the dividing line</title></line>`
+      const [mx, my] = [(X[0] + Y[0]) / 2, (X[1] + Y[1]) / 2],
+        L = Math.hypot(Y[0] - X[0], Y[1] - X[1]) || 1
+      let n = [-(Y[1] - X[1]) / L, (Y[0] - X[0]) / L]
+      if (!pip(mx + n[0] * 3, my + n[1] * 3, so.pts)) n = [-n[0], -n[1]]
+      const at = (r) => [mx + n[0] * r * u, my + n[1] * r * u],
+        [ax, ay] = at(6),
+        [bx, by] = at(32),
+        [hx, hy] = at(40)
+      if (drag?.m === 'cmove' && drag.i === i)
+        s += `<line x1="${X[0]}" y1="${X[1]}" x2="${Y[0]}" y2="${Y[1]}" stroke="var(--acc)" stroke-width="${3 * u}" stroke-linecap="round" stroke-dasharray="0 ${6 * u}" pointer-events="none"/>`
+      s += `<line x1="${ax}" y1="${ay}" x2="${bx}" y2="${by}" stroke="var(--acc)" stroke-width="${2 * u}" stroke-dasharray="${4 * u} ${3 * u}" pointer-events="none"/><circle data-h="k${i}" cx="${hx}" cy="${hy}" r="${8 * u}" fill="var(--acc)" stroke="#fff" stroke-width="${2 * u}"><title>Drag to turn the dividing line</title></circle>`
+      if (drag?.m === 'cturn' && drag.i === i && drag.ang != null) {
+        const [tx, ty] = at(60)
+        s += `<text x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" font-size="${fs}" font-weight="700" fill="var(--acc)" stroke="var(--bg)" stroke-width="${4 * u}" paint-order="stroke">${drag.ang}°</text>`
+      }
+    })
   }
   if (so && sel.k === 'item') {
     const i = so
     s += `<g transform="translate(${i.x} ${i.y}) rotate(${i.r || 0} ${i.w / 2} ${i.d / 2})"><rect x="${-4 * u}" y="${-4 * u}" width="${i.w + 8 * u}" height="${i.d + 8 * u}" fill="none" stroke="var(--acc)" stroke-width="${2 * u}" stroke-dasharray="${6 * u} ${4 * u}" pointer-events="none"/><line x1="${i.w / 2}" y1="${-4 * u}" x2="${i.w / 2}" y2="${-24 * u}" stroke="var(--acc)" stroke-width="${2 * u}"/><circle data-h="rot" cx="${i.w / 2}" cy="${-30 * u}" r="${8 * u}" fill="var(--acc)" stroke="#fff" stroke-width="${2 * u}"><title>Drag to rotate</title></circle></g>`
   }
+  if (ui.mode === 'split' && ui.cut) {
+    const { X, Y, dim, lp, label } = ui.cut
+    s += `<line x1="${X[0]}" y1="${X[1]}" x2="${Y[0]}" y2="${Y[1]}" stroke="var(--acc)" stroke-width="${4 * u}" stroke-linecap="round"${ui.splitOpen ? ` stroke-dasharray="${8 * u} ${7 * u}"` : ''} pointer-events="none"/>`
+    if (dim)
+      s += `<line x1="${dim[0][0]}" y1="${dim[0][1]}" x2="${dim[1][0]}" y2="${dim[1][1]}" stroke="var(--acc)" stroke-width="${1.5 * u}" stroke-dasharray="${3 * u} ${3 * u}" pointer-events="none"/>`
+    s += `<text x="${lp[0]}" y="${lp[1]}" text-anchor="middle" dominant-baseline="middle" font-size="${fs}" font-weight="700" fill="var(--acc)" stroke="var(--bg)" stroke-width="${4 * u}" paint-order="stroke">${label}</text>`
+  }
   svg.innerHTML = s
+  svg.classList.toggle('cutting', ui.mode === 'split')
+  $('#t-split').classList.toggle('on', ui.mode === 'split')
+  const mh = $('#mhint'),
+    mt =
+      ui.mode === 'split'
+        ? `<div class="mbox"><span>Click in a room where it should split, or drag to draw the line. R turns it.</span><div class="chips" role="group" aria-label="Turn the line"><button data-turn="-1" title="Turn the line 15° left (Shift+R)" aria-label="Turn the line left">⟲</button><button data-turn="1" title="Turn the line 15° right (R)" aria-label="Turn the line right">⟳</button>${ui.cutAng != null ? '<button data-turn="0" title="Lie the line along the nearest wall again">Along walls</button>' : ''}</div><div class="chips" role="group" aria-label="Between the parts"><button data-sopen="0" class="${ui.splitOpen ? '' : 'on'}" aria-pressed="${!ui.splitOpen}" title="A real wall: two rooms">Wall</button><button data-sopen="1" class="${ui.splitOpen ? 'on' : ''}" aria-pressed="${ui.splitOpen}" title="Only a dotted line: one room, in two parts with their own names">Open</button></div><button data-act="split">Cancel</button></div>`
+        : ''
+  if (mh._t !== mt) mh.innerHTML = mh._t = mt
+  mh.hidden = !mt
   const m = [
     [50, '50 cm'],
     [100, '1 m'],
@@ -814,26 +1011,37 @@ function renderInsp() {
       : ''
   }
   <div class="lbl" style="margin-top:18px">Shopping</div><p style="margin:4px 0"><b>${money(tb)}</b> still to buy of ${money(pl)} planned. <a href="#shopping" style="color:var(--acc)">Open list</a></p>
-  <div class="keys">Drag rooms and furniture to move them; a room brings its furniture along. Select a room to reshape it by its walls and corners, and double-click a room to see it in 3D. Drag the orange dot to rotate furniture, or press R. Delete removes, Ctrl+Z undoes, arrow keys nudge. Scroll to pan, Ctrl+scroll or pinch to zoom.</div>`
+  <div class="keys">Drag rooms and furniture to move them; a room brings its furniture along. Select a room to reshape it by its walls and corners, and double-click a room to see it in 3D. Split room parts a room in two, with a wall or only a dotted line (R turns the line); Connect rooms slides rooms together until their walls meet. Drag the orange dot to rotate furniture, or press R; M mirrors it. Doors and windows settle into the wall you drag them onto. Delete removes, Ctrl+Z undoes, arrow keys nudge. Scroll to pan, Ctrl+scroll or pinch to zoom.</div>`
     return
   }
   if (ui.sel.k === 'room') {
     const m = o,
+      sh = shellOf(m),
+      g = geo(m),
+      others = sh
+        ? S.rooms
+            .filter((r) => r.shell === sh.id && r !== m)
+            .map((r) => esc(r.name))
+            .join(', ')
+        : '',
+      jn = joinOf(m),
       inside = S.items.filter((i) => inRoom(i, m)),
       p = pal(m.pal),
-      b = bb(m.pts),
-      n = m.pts.length,
+      b = bb(g.pts),
+      n = g.pts.length,
       rect =
-        n === 4 && m.pts.every(([x, y]) => (x === b.x || x === b.x + b.w) && (y === b.y || y === b.y + b.h))
-    const wc = okHex(m.wall || p?.cols[0]?.h || '#f2efea')
-    el.innerHTML = `<div class="lbl">Room</div>
+        n === 4 && g.pts.every(([x, y]) => (x === b.x || x === b.x + b.w) && (y === b.y || y === b.y + b.h))
+    const wc = okHex(m.wall || p?.cols[0]?.h || '#f2efea'),
+      whole = sh ? ' the whole room' : ' the room'
+    el.innerHTML = `<div class="lbl">${sh ? 'Part of an open room' : 'Room'}</div>
   <button class="pri" data-act="3d" style="width:100%;margin:6px 0 8px">View in 3D</button>
-  <div class="row"><button data-act="rot" title="Rotate 90° (R)">Rotate</button><button data-act="dup">Duplicate</button><button data-act="del" title="Delete the room and its furniture (Delete)">Delete</button></div>
+  <div class="row"><button data-act="rot" title="Rotate${whole} 90° (R)">Rotate</button><button data-act="dup" title="Duplicate${whole}">Duplicate</button><button data-act="del" title="Delete${whole} and its furniture (Delete)">Delete</button></div>
   <div class="fld"><label for="i-name">Name</label><input id="i-name" data-f="name" value="${esc(m.name)}"></div>
-  <div class="row"><div class="fld"><label for="i-w">${rect ? 'Width' : 'Overall width'}, cm</label><input id="i-w" type="number" inputmode="numeric" data-f="w" value="${Math.round(b.w)}"></div><div class="fld"><label for="i-h">${rect ? 'Length' : 'Overall length'}, cm</label><input id="i-h" type="number" inputmode="numeric" data-f="h" value="${Math.round(b.h)}"></div></div>
+  ${sh ? '' : `<div class="row"><div class="fld"><label for="i-w">${rect ? 'Width' : 'Overall width'}, cm</label><input id="i-w" type="number" inputmode="numeric" data-f="w" value="${Math.round(b.w)}"></div><div class="fld"><label for="i-h">${rect ? 'Length' : 'Overall length'}, cm</label><input id="i-h" type="number" inputmode="numeric" data-f="h" value="${Math.round(b.h)}"></div></div>`}
   <p class="big">${fa(area(m))} m²</p>
-  <details class="wl"${rect ? '' : ' open'}><summary>Walls and corners (${n})</summary>
-  <div class="walls">${edges(m.pts)
+  ${sh ? `<p class="mut" style="font-size:14px;margin:4px 0 8px">One room with ${others}, parted only by a dotted line. Drag the line to move it, or the orange dot beside it to turn it. Rotate, Duplicate and Delete act on the whole room.</p>${jn ? `<button data-act="join" style="width:100%;margin-bottom:6px" title="Remove the dotted line between them">Join with ${esc(jn.sib.name)}</button>` : '<p class="mut" style="font-size:14px;margin:0 0 8px">To join this part, first join the parts on the other side of its line.</p>'}` : ''}
+  <details class="wl"${rect ? '' : ' open'}><summary>Walls and corners${sh ? ' of the whole room' : ''} (${n})</summary>
+  <div class="walls">${edges(g.pts)
     .map(
       ([a, c], i) =>
         `<div class="fld"><label for="i-e${i}">Wall ${i + 1}, cm</label><input id="i-e${i}" type="number" inputmode="numeric" data-e="${i}" value="${Math.round(Math.hypot(c[0] - a[0], c[1] - a[1]))}"></div>`,
@@ -846,7 +1054,7 @@ function renderInsp() {
   <div class="fld"><label for="i-pal">Colour palette for this room</label><select id="i-pal" data-f="pal"><option value="">None</option>${S.pals.map((q) => `<option value="${esc(q.id)}"${q.id === m.pal ? ' selected' : ''}>${esc(q.name)}</option>`).join('')}</select></div>
   ${p ? `<div class="mini">${p.cols.map((c) => `<i style="background:${okHex(c.h)}" title="${esc(c.n)}"></i>`).join('')}</div>` : ''}
   <div class="lbl" style="margin-top:14px">In this room (${inside.length})</div><p style="margin:2px 0 14px">${inside.map((i) => esc(i.n)).join(', ') || 'Nothing yet'}</p>
-  <p class="mut" style="font-size:14px">Rotating, moving or deleting a room takes its furniture along. Drag the orange dot above the room to turn it freely.</p>`
+  <p class="mut" style="font-size:14px">Rotating, moving or deleting a room takes its furniture along. Drag the orange dot above the room to turn it freely. Split room, above the plan, parts a room in two, with a wall or only a dotted line.</p>`
     return
   }
   const i = o,
@@ -866,7 +1074,8 @@ function renderInsp() {
  }
  <div class="fld"><label for="i-shop">On the shopping list as</label><select id="i-shop" data-f="shop"><option value="">Not linked</option>${S.shop.map((x) => `<option value="${esc(x.id)}"${x.id === i.shop ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
  ${s ? `<p style="margin:2px 0">${money(s.price * s.qty)} · ${esc(s.status)} · <button class="lnk" data-act="openshop">Edit item</button></p>` : `<button data-act="toshop" style="width:100%">Add to shopping list</button>`}
- <div class="row" style="margin-top:16px"><button data-act="rot">Rotate 90°</button><button data-act="dup">Duplicate</button></div>
+ <div class="row" style="margin-top:16px"><button data-act="rot">Rotate 90°</button><button data-act="mirror" title="${i.t === 'door' ? 'Hinge it at the other end (M)' : 'Flip it left to right (M)'}">Mirror</button><button data-act="dup">Duplicate</button></div>
+ ${i.t === 'door' ? `<button data-act="swing" style="width:100%;margin-top:8px" title="Open into the room on the other side of the wall, hinged at the same end">Swing to the other side</button><p class="mut" style="font-size:14px;margin:6px 0 0">Drag a door onto a wall and it settles into it (hold Alt to place it freely). In 3D, click a door to open or close it.</p>` : i.t === 'window' ? '<p class="mut" style="font-size:14px;margin:6px 0 0">Drag a window onto a wall and it settles into it (hold Alt to place it freely).</p>' : ''}
  <div class="row" style="margin-top:8px"><button data-act="back">Send back</button><button data-act="del">Delete</button></div>
  ${rm ? `<button data-act="3d" style="width:100%;margin-top:8px">View ${esc(rm.name)} in 3D</button>` : ''}`
 }
@@ -921,27 +1130,129 @@ function rotPts(pts, cx, cy, deg) {
   const r1 = (v) => Math.round(v * 10) / 10
   return pts.map(([x, y]) => [r1(cx + (x - cx) * c - (y - cy) * s), r1(cy + (x - cx) * s + (y - cy) * c)])
 }
-const kidsOf = (m) => S.items.filter((i) => inRoom(i, m)).map((i) => ({ i, x: i.x, y: i.y, r: i.r || 0 }))
-function rotRoom(o, orig, kids, deg) {
-  const b = bb(orig.pts),
-    cx = b.x + b.w / 2,
-    cy = b.y + b.h / 2
-  o.pts = rotPts(orig.pts, cx, cy, deg)
-  for (const k of kids) {
-    const [[nx, ny]] = rotPts([[k.x + k.i.w / 2, k.y + k.i.d / 2]], cx, cy, deg)
-    k.i.x = nx - k.i.w / 2
-    k.i.y = ny - k.i.d / 2
-    k.i.r = (((k.r + deg) % 360) + 360) % 360
+/* What moves when a room moves or turns: the room, or for a part of an open room the
+   whole open room (its outline, lines and every part), with the furniture in it. space()
+   remembers where it all started; placeSpace puts it where f maps those points. */
+function space(o) {
+  const g = geo(o),
+    zs = g === o ? [o] : S.rooms.filter((r) => r.shell === g.id)
+  return {
+    g,
+    zs,
+    o: JSON.parse(JSON.stringify({ g, zs })),
+    kids: S.items.filter((i) => zs.some((z) => inRoom(i, z))).map((i) => ({ i, x: i.x, y: i.y, r: i.r || 0 })),
   }
+}
+function placeSpace(sp, f, deg = 0) {
+  const a = (deg * Math.PI) / 180,
+    cs = Math.cos(a),
+    si = Math.sin(a),
+    q = (v) => Math.round(v * 1e9) / 1e9
+  sp.zs.forEach((z, k) => (z.pts = sp.o.zs[k].pts.map(f)))
+  if (sp.g.cuts) {
+    sp.g.pts = sp.o.g.pts.map(f)
+    sp.g.cuts.forEach((c, k) => {
+      const o = sp.o.g.cuts[k]
+      c.p = f(o.p)
+      c.d = [q(o.d[0] * cs - o.d[1] * si), q(o.d[0] * si + o.d[1] * cs)]
+    })
+    applyShell(sp.g)
+  }
+  for (const k of sp.kids) {
+    const [x, y] = f([k.x + k.i.w / 2, k.y + k.i.d / 2])
+    k.i.x = r1(x - k.i.w / 2)
+    k.i.y = r1(y - k.i.d / 2)
+    if (deg) k.i.r = (((k.r + deg) % 360) + 360) % 360
+  }
+}
+const slideSpace = (sp, dx, dy) => placeSpace(sp, ([x, y]) => [r1(x + dx), r1(y + dy)])
+function turnSpace(sp, deg) {
+  const b = bb(sp.o.g.pts)
+  placeSpace(sp, (p) => rotPts([p], b.x + b.w / 2, b.y + b.h / 2, deg)[0], deg)
+}
+// A copy of the room, or of the whole open room, beside it. Gives the copy of o.
+function dupSpace(o) {
+  const g = geo(o),
+    d = ([x, y]) => [x + 30, y + 30],
+    copy = (z, extra) => ({ ...z, id: uid(), name: z.name + ' copy', pts: z.pts.map(d), ...extra })
+  if (g === o) {
+    const c = copy(o)
+    S.rooms.push(c)
+    return c
+  }
+  const ids = new Map(g.cuts.map((c) => [c.id, uid()])),
+    sh = { id: uid(), pts: g.pts.map(d), cuts: g.cuts.map((c) => ({ id: ids.get(c.id), p: d(c.p), d: [...c.d] })) }
+  S.shells.push(sh)
+  let mine = null
+  for (const z of S.rooms.filter((r) => r.shell === g.id)) {
+    const c = copy(z, { shell: sh.id, sig: Object.fromEntries(Object.entries(z.sig).map(([k, v]) => [ids.get(k), v])) })
+    S.rooms.push(c)
+    if (z === o) mine = c
+  }
+  return mine
+}
+// The part across the last line that parts o from exactly one other part: removing that
+// line joins the two. null when o's lines all border more than one part.
+function joinOf(o) {
+  const g = shellOf(o)
+  if (!g) return null
+  for (let k = g.cuts.length - 1; k >= 0; k--) {
+    const cid = g.cuts[k].id
+    if (!o.sig[cid]) continue
+    const want = sigKey({ ...o.sig, [cid]: -o.sig[cid] }),
+      sib = S.rooms.find((r) => r.shell === g.id && sigKey(r.sig) === want)
+    if (sib) return { g, cid, sib }
+    return null
+  }
+  return null
+}
+// Removes that line. The bigger part keeps its name and the other's shopping list
+// entries move to it; with one part left it is an ordinary room again.
+function joinParts(o) {
+  const j = joinOf(o)
+  if (!j) return toast('Join the parts beyond the other dotted line first')
+  const { g, cid, sib } = j,
+    [keep, gone] = parea(o.pts) >= parea(sib.pts) ? [o, sib] : [sib, o]
+  change(() => {
+    g.cuts = g.cuts.filter((c) => c.id !== cid)
+    delete keep.sig[cid]
+    S.rooms = S.rooms.filter((r) => r !== gone)
+    for (const s of S.shop) if (s.room === gone.id) s.room = keep.id
+    if (S.rooms.filter((r) => r.shell === g.id).length < 2) {
+      keep.pts = g.pts.map((p) => [...p])
+      delete keep.shell
+      delete keep.sig
+      S.shells = S.shells.filter((h) => h !== g)
+    } else applyShell(g)
+    ui.sel = { k: 'room', id: keep.id }
+    ui.vsel = null
+  })
+  toast(`Joined ${gone.name} into ${keep.name}`, true)
+}
+// Sets the outline of o's walls (the open room's, for a part of one). False, changing
+// nothing, if a dotted line would no longer fit.
+function setOutline(o, pts) {
+  const g = geo(o)
+  if (!g.cuts) {
+    g.pts = pts
+    return true
+  }
+  const was = g.pts
+  g.pts = pts
+  if (applyShell(g)) return true
+  g.pts = was
+  return false
 }
 function rmVertex(i) {
   const o = selObj()
   if (ui.sel?.k !== 'room' || !o || i == null) return
-  if (o.pts.length <= 3) return toast('A room needs at least three corners')
-  change(() => {
-    o.pts.splice(i, 1)
-    ui.vsel = null
-  })
+  const g = geo(o)
+  if (g.pts.length <= 3) return toast('A room needs at least three corners')
+  const snap = JSON.stringify(S)
+  if (!setOutline(o, g.pts.filter((_, j) => j !== i)))
+    return toast('Without that corner a dotted line would no longer fit. Move the line first.')
+  ui.vsel = null
+  commit(snap)
 }
 // Moving a whole wall: it slides along its normal, and each wall beside it keeps its
 // direction and gets longer or shorter to meet it. A neighbour that runs in line with
@@ -979,13 +1290,7 @@ function wallDrag(o, i) {
   if (sa) keep(sa.l, 1 / sa.c)
   if (sb) keep(sb.l, 1 / sb.c)
   keep(L, (sb ? dot(sb.u, e) / sb.c : 0) - (sa ? dot(sa.u, e) / sa.c : 0))
-  const near = [i - 1, i, i + 1, i + 2].map((j) => (j + n) % n),
-    onWall = (it) => {
-      const r = ((it.r || 0) * Math.PI) / 180,
-        c = [it.x + it.w / 2 - A[0], it.y + it.d / 2 - A[1]],
-        t = dot(c, e)
-      return Math.abs(dot([Math.cos(r), Math.sin(r)], e)) > 0.99 && t > 0 && t < L && Math.abs(dot(c, nv)) <= it.d / 2 + 8
-    }
+  const near = [i - 1, i, i + 1, i + 2].map((j) => (j + n) % n)
   return {
     i,
     pts,
@@ -997,15 +1302,12 @@ function wallDrag(o, i) {
     // A wall along the grid snaps to grid lines and to the corners of other walls.
     ax: A[0] === B[0] || A[1] === B[1],
     w0: dot(A, nv),
-    lines: S.rooms.flatMap((m) => m.pts.filter((_, j) => m !== o || !near.includes(j)).map((q) => dot(q, nv))),
-    kids: S.items
-      .filter((it) => (it.t === 'door' || it.t === 'window') && onWall(it))
-      .map((it) => ({ i: it, x: it.x, y: it.y })),
+    lines: outlines().flatMap((m) => m.pts.filter((_, j) => m !== o || !near.includes(j)).map((q) => dot(q, nv))),
+    kids: S.items.filter((it) => onWallItem(it, A, e, L)).map((it) => ({ i: it, x: it.x, y: it.y })),
   }
 }
 function wallPts(g, d) {
   const n = g.pts.length,
-    r1 = (v) => Math.round(v * 10) / 10,
     mv = (q, s) => {
       const [x, y] = s ? [(s.u[0] * d) / s.c, (s.u[1] * d) / s.c] : [g.nv[0] * d, g.nv[1] * d]
       return [r1(q[0] + x), r1(q[1] + y)]
@@ -1025,6 +1327,480 @@ function wallPts(g, d) {
   })
   return { pts, hw }
 }
+/* Splitting a room. A click splits along a straight line through that point, parallel to
+   the nearest wall; a drag draws the line yourself. Either way the line runs from wall to
+   wall through the part of the room you pointed at. */
+// Drops repeated corners, corners in the middle of a straight wall and the tips of
+// zero-width spikes (where a cut ran along an existing wall).
+function cleanPts(pts) {
+  const p = pts.map(([x, y]) => [r1(x), r1(y)])
+  for (let k = 0; k < p.length && p.length > 3; ) {
+    const a = p[(k - 1 + p.length) % p.length],
+      b = p[k],
+      c = p[(k + 1) % p.length],
+      u = [b[0] - a[0], b[1] - a[1]],
+      v = [c[0] - b[0], c[1] - b[1]],
+      lu = Math.hypot(...u),
+      lv = Math.hypot(...v)
+    if (lu < 0.5 || Math.abs(u[0] * v[1] - u[1] * v[0]) < 1e-3 * lu * lv) {
+      p.splice(k, 1)
+      k = 0
+    } else k++
+  }
+  return p
+}
+// Cuts pts along the line through q running dir, at the stretch of it that holds q.
+// Gives the cut's ends X and Y and the two new outlines, or null.
+function splitPts(pts, q, dir) {
+  const n = pts.length
+  let lo = null,
+    hi = null
+  for (let i = 0; i < n; i++) {
+    const a = pts[i],
+      b = pts[(i + 1) % n],
+      e = [b[0] - a[0], b[1] - a[1]],
+      den = dir[0] * e[1] - dir[1] * e[0]
+    if (Math.abs(den) < 1e-9) continue
+    const w = [a[0] - q[0], a[1] - q[1]],
+      t = (w[0] * e[1] - w[1] * e[0]) / den,
+      u = (w[0] * dir[1] - w[1] * dir[0]) / den
+    if (u < -1e-9 || u > 1 + 1e-9) continue
+    if (t > 1e-6 && (!hi || t < hi.t)) hi = { t, i }
+    if (t < -1e-6 && (!lo || t > lo.t)) lo = { t, i }
+  }
+  if (!lo || !hi || lo.i === hi.i) return null
+  const at = (t) => [r1(q[0] + dir[0] * t), r1(q[1] + dir[1] * t)],
+    X = at(lo.t),
+    Y = at(hi.t),
+    A = [X],
+    B = [Y]
+  for (let k = (lo.i + 1) % n; ; k = (k + 1) % n) {
+    A.push(pts[k])
+    if (k === hi.i) break
+  }
+  A.push(Y)
+  for (let k = (hi.i + 1) % n; ; k = (k + 1) % n) {
+    B.push(pts[k])
+    if (k === lo.i) break
+  }
+  B.push(X)
+  const a = cleanPts(A),
+    b = cleanPts(B)
+  // each part keeps at least 0.2 m²
+  if (a.length < 3 || b.length < 3 || parea(a) < 2000 || parea(b) < 2000) return null
+  return { X, Y, A: a, B: b }
+}
+// The room under point q: the selected one if it is there, else the one drawn on top.
+function roomAt(q) {
+  const s = selObj()
+  if (ui.sel?.k === 'room' && s && pip(q.x, q.y, s.pts)) return s
+  return [...S.rooms].reverse().find((m) => pip(q.x, q.y, m.pts)) || null
+}
+// Click: split through q. Along the nearest wall, at a snapped distance from it, or at the
+// angle the line was turned to (ui.cutAng, degrees) through the snapped point.
+function cutAt(q) {
+  const m = roomAt(q)
+  if (!m) return null
+  if (ui.cutAng != null) {
+    const a = (ui.cutAng * Math.PI) / 180,
+      dir = [Math.round(Math.cos(a) * 1e9) / 1e9, Math.round(Math.sin(a) * 1e9) / 1e9],
+      p = [sn(q.x), sn(q.y)]
+    if (!pip(p[0], p[1], m.pts) || edges(m.pts).some(([u, v]) => dseg(p[0], p[1], u, v) < 5)) return null
+    const c = splitPts(m.pts, p, dir)
+    if (!c) return null
+    return { ...c, id: m.id, q: p, dir, lp: [(c.X[0] + c.Y[0]) / 2, (c.X[1] + c.Y[1]) / 2], label: `${Math.round(ui.cutAng)}°` }
+  }
+  let w = null,
+    best = Infinity
+  for (const x of roomWalls(m.pts)) {
+    const dd = dseg(q.x, q.y, x.a, x.b)
+    if (dd < best) {
+      best = dd
+      w = x
+    }
+  }
+  if (!w) return null
+  const ax = Math.abs(w.d[0]) < 1e-9 || Math.abs(w.d[1]) < 1e-9
+  let p = [q.x, q.y],
+    off = (w.a[0] - q.x) * w.n[0] + (w.a[1] - q.y) * w.n[1]
+  if (ax) {
+    p = Math.abs(w.d[0]) > 0.5 ? [q.x, sn(q.y)] : [sn(q.x), q.y]
+    off = (w.a[0] - p[0]) * w.n[0] + (w.a[1] - p[1]) * w.n[1]
+  } else {
+    const o = sn(off)
+    p = [q.x + (off - o) * w.n[0], q.y + (off - o) * w.n[1]]
+    off = o
+  }
+  if (off < 10 || !pip(p[0], p[1], m.pts)) return null
+  const c = splitPts(m.pts, p, w.d)
+  if (!c) return null
+  const foot = [p[0] + w.n[0] * off, p[1] + w.n[1] * off]
+  return {
+    ...c,
+    id: m.id,
+    q: p,
+    dir: w.d,
+    dim: [foot, p],
+    lp: [(foot[0] + p[0]) / 2, (foot[1] + p[1]) / 2],
+    label: `${(off / 100).toFixed(2)} m`,
+  }
+}
+// Drag from p0 to p1: the line through p0 towards p1, square to the room's walls when
+// close to that, else in 15° steps.
+function cutLine(p0, p1) {
+  const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 },
+    m = roomAt(mid)
+  if (!m || Math.hypot(p1.x - p0.x, p1.y - p0.y) < 1) return null
+  let ang = Math.atan2(p1.y - p0.y, p1.x - p0.x),
+    best = (8 * Math.PI) / 180,
+    pick = null
+  for (const w of roomWalls(m.pts)) {
+    const a = Math.atan2(w.d[1], w.d[0])
+    for (const c of [a, a + Math.PI / 2]) {
+      const t = (((ang - c) % Math.PI) + Math.PI) % Math.PI,
+        diff = Math.min(t, Math.PI - t)
+      if (diff < best) {
+        best = diff
+        pick = c
+      }
+    }
+  }
+  ang = pick ?? Math.round(ang / (Math.PI / 12)) * (Math.PI / 12)
+  const dir = [Math.round(Math.cos(ang) * 1e9) / 1e9, Math.round(Math.sin(ang) * 1e9) / 1e9],
+    s = [sn(p0.x), sn(p0.y)],
+    t = (mid.x - s[0]) * dir[0] + (mid.y - s[1]) * dir[1],
+    q = [r1(s[0] + dir[0] * t), r1(s[1] + dir[1] * t)]
+  if (!pip(q[0], q[1], m.pts)) return null
+  const c = splitPts(m.pts, q, dir)
+  if (!c) return null
+  return {
+    ...c,
+    id: m.id,
+    q,
+    dir,
+    lp: [(c.X[0] + c.Y[0]) / 2, (c.X[1] + c.Y[1]) / 2],
+    label: `${(Math.hypot(c.Y[0] - c.X[0], c.Y[1] - c.X[1]) / 100).toFixed(2)} m`,
+  }
+}
+function setMode(m) {
+  ui.mode = m
+  ui.cut = null
+  if (m) ui.cutAng = null
+  renderPlan()
+}
+// Turns the split line 15° (s = 1 clockwise, -1 back), or lays it along the walls again (0).
+function turnCut(s) {
+  if (ui.mode !== 'split') return
+  if (!s) ui.cutAng = null
+  else {
+    const d = (ui.cut || (ui.hover && ui.cutAng == null ? cutAt(ui.hover) : null))?.dir,
+      base = ui.cutAng ?? (d ? (Math.atan2(d[1], d[0]) * 180) / Math.PI : 0)
+    ui.cutAng = Math.round(((((base + s * 15) % 180) + 180) % 180) * 10) / 10
+  }
+  if (ui.hover) ui.cut = cutAt(ui.hover)
+  renderPlan()
+}
+// With a wall, the bigger part keeps the room (its id, name and shopping list links) and
+// the other part becomes a new room with the same colours, selected so it can be named
+// straight away. Open, the room keeps its walls and only gains a dotted line: see openSplit.
+function doSplit(cut) {
+  const m = S.rooms.find((r) => r.id === cut.id)
+  if (!m) return
+  if (ui.splitOpen) return openSplit(m, cut)
+  if (m.shell)
+    return toast(`${m.name} is part of an open room, so it can only be parted with a dotted line. Choose Open.`)
+  const [keep, part] = parea(cut.A) >= parea(cut.B) ? [cut.A, cut.B] : [cut.B, cut.A],
+    nr = { id: uid(), name: 'Room ' + (S.rooms.length + 1), pts: part, floor: m.floor, wall: m.wall, pal: m.pal }
+  change(() => {
+    m.pts = keep
+    S.rooms.splice(S.rooms.indexOf(m) + 1, 0, nr)
+    ui.sel = { k: 'room', id: nr.id }
+    ui.vsel = null
+    ui.mode = null
+    ui.cut = null
+  })
+  toast(`Split ${m.name} with a wall. Name the new part on the right.`, true)
+}
+// An open split adds a line to the room's outline (making it an open room if it was not
+// one yet). The part on the bigger side keeps the room; the other is a new part.
+function openSplit(m, cut) {
+  const sh = shellOf(m),
+    c = { id: uid(), p: [r1(cut.q[0]), r1(cut.q[1])], d: cut.dir },
+    cv = carve({ pts: sh ? sh.pts : m.pts, cuts: [...(sh ? sh.cuts : []), c] }),
+    two = cv?.pieces.filter((p) => p.sig[c.id]) || []
+  if (two.length !== 2) return toast('That line does not part the room cleanly. Try a little further from the walls.')
+  const [keep, part] = parea(two[0].pts) >= parea(two[1].pts) ? two : [two[1], two[0]],
+    nr = { id: uid(), name: 'Room ' + (S.rooms.length + 1), pts: part.pts, floor: m.floor, wall: m.wall, pal: m.pal }
+  change(() => {
+    let g = sh
+    if (!g) {
+      g = { id: uid(), pts: m.pts.map((p) => [...p]), cuts: [] }
+      S.shells.push(g)
+    }
+    g.cuts.push(c)
+    m.shell = nr.shell = g.id
+    m.sig = keep.sig
+    nr.sig = part.sig
+    S.rooms.splice(S.rooms.indexOf(m) + 1, 0, nr)
+    applyShell(g)
+    ui.sel = { k: 'room', id: nr.id }
+    ui.vsel = null
+    ui.mode = null
+    ui.cut = null
+  })
+  toast(`Parted ${m.name} with a dotted line. It is still one room. Name the new part on the right.`, true)
+}
+
+/* Connecting rooms. First whole rooms slide, with their furniture, until facing walls meet
+   and walls along the same side line up, so every room keeps its size. Rooms whose walls
+   already meet move as one, and the biggest such group stays put. Then walls that still
+   miss a little, because the sizes don't quite add up, are moved to meet; a wall that
+   already meets another room stays where it is. Walls further apart than REACH are left. */
+const REACH = 75,
+  ALIGN = 20
+function wallLinks(rooms) {
+  const E = rooms.flatMap((m, ri) => roomWalls(m.pts).map((w) => ({ ...w, ri }))),
+    links = []
+  for (let i = 0; i < E.length; i++)
+    for (let j = i + 1; j < E.length; j++) {
+      if (E[i].ri === E[j].ri) continue
+      const r = wallPair(E[i], E[j])
+      if (r && (r.facing ? r.gap <= REACH && r.ov >= 20 : r.gap <= ALIGN && r.ov >= -REACH)) links.push({ i, j, ...r })
+    }
+  return { E, links: links.sort((a, b) => a.gap - b.gap) }
+}
+// The move that best puts each wall in cons (normal n) on its target (d along n).
+// Facing walls decide. Walls that should line up only count in a direction nothing else
+// fixes, and then only the one nearest to lining up already: a room that is wider than
+// its neighbours lines up with one end and sticks out at the other.
+function slideFor(cons) {
+  const use = cons.filter((c) => c.facing),
+    dot = (a, b) => a.n[0] * b.n[0] + a.n[1] * b.n[1]
+  for (const c of cons.filter((c) => !c.facing).sort((a, b) => Math.abs(a.d) - Math.abs(b.d)))
+    if (!use.length || (use.every((u) => Math.abs(dot(u, use[0])) > 0.99) && Math.abs(dot(c, use[0])) < 0.1))
+      use.push(c)
+  let a = 0,
+    b = 0,
+    c = 0,
+    u = 0,
+    v = 0
+  for (const k of use) {
+    const [x, y] = k.n
+    a += k.w * x * x
+    b += k.w * x * y
+    c += k.w * y * y
+    u += k.w * k.d * x
+    v += k.w * k.d * y
+  }
+  const det = a * c - b * b
+  if (det > 1e-6 * (a + c) ** 2) return [(c * u - b * v) / det, (a * v - b * u) / det]
+  const m = use[0].n,
+    s = use.reduce((s, k) => s + k.w * k.d * Math.sign(k.n[0] * m[0] + k.n[1] * m[1]), 0) / use.reduce((s, k) => s + k.w, 0)
+  return [m[0] * s, m[1] * s]
+}
+function slideRooms(rooms, items) {
+  const { E, links } = wallLinks(rooms),
+    g = rooms.map((_, i) => i),
+    gf = (i) => (g[i] === i ? i : (g[i] = gf(g[i])))
+  for (const l of links) if (l.facing && l.gap < 0.5) g[gf(E[l.i].ri)] = gf(E[l.j].ri)
+  const gOf = (e) => gf(E[e].ri),
+    size = new Map()
+  rooms.forEach((m, i) => size.set(gf(i), (size.get(gf(i)) || 0) + parea(m.pts)))
+  // furniture goes with its room, doors and windows with their wall
+  const carry = items.map((it) => {
+    const w = E.find((w) => onWallItem(it, w.a, w.d, w.L)),
+      ri = w ? w.ri : rooms.findIndex((m) => inRoom(it, m))
+    return ri < 0 ? -1 : gf(ri)
+  })
+  const between = (l) => gOf(l.i) !== gOf(l.j),
+    off = new Map(),
+    placed = new Set()
+  let moved = 0
+  for (;;) {
+    let best = null
+    for (const root of size.keys()) {
+      if (placed.has(root)) continue
+      const ls = links.filter(
+        (l) => between(l) && ((gOf(l.i) === root && placed.has(gOf(l.j))) || (gOf(l.j) === root && placed.has(gOf(l.i)))),
+      )
+      const w = ls.reduce((s, l) => s + (l.facing ? l.ov : 1), 0)
+      if (ls.length && (!best || w > best.w)) best = { root, ls, w }
+    }
+    if (!best) {
+      // nothing left touches what is placed: start again from the biggest group with neighbours
+      const rest = [...size.keys()].filter(
+        (r) => !placed.has(r) && links.some((l) => between(l) && (gOf(l.i) === r || gOf(l.j) === r)),
+      )
+      if (!rest.length) break
+      placed.add(rest.sort((a, b) => size.get(b) - size.get(a))[0])
+      continue
+    }
+    const t = slideFor(
+      best.ls.map((l) => {
+        const [me, ot] = gOf(l.i) === best.root ? [E[l.i], E[l.j]] : [E[l.j], E[l.i]],
+          o = off.get(gf(ot.ri)) || [0, 0]
+        return {
+          n: me.n,
+          d: (ot.c[0] + o[0] - me.c[0]) * me.n[0] + (ot.c[1] + o[1] - me.c[1]) * me.n[1],
+          w: l.facing ? l.ov : 1,
+          facing: l.facing,
+        }
+      }),
+    ).map(Math.round)
+    placed.add(best.root)
+    if (Math.hypot(...t) < 0.05) continue
+    off.set(best.root, t)
+    rooms.forEach((m, i) => {
+      if (gf(i) !== best.root) return
+      m.pts = m.pts.map(([x, y]) => [r1(x + t[0]), r1(y + t[1])])
+      for (const c of m.cuts || []) c.p = [r1(c.p[0] + t[0]), r1(c.p[1] + t[1])]
+      moved++
+    })
+    items.forEach((it, k) => {
+      if (carry[k] !== best.root) return
+      it.x = r1(it.x + t[0])
+      it.y = r1(it.y + t[1])
+    })
+  }
+  return moved
+}
+// Moves walls (index in E → shift) and lets the corners follow: each corner goes where its
+// two walls' new lines cross. Refuses, changing nothing, if a wall would flip or shrink
+// below MINW.
+function shiftWalls(rooms, E, sh) {
+  const byRoom = new Map()
+  for (const [e, s] of sh) {
+    const { ri, k } = E[e]
+    if (!byRoom.has(ri)) byRoom.set(ri, new Map())
+    byRoom.get(ri).set(k, s)
+  }
+  const next = []
+  for (const [ri, ks] of byRoom) {
+    const pts = rooms[ri].pts,
+      n = pts.length
+    const np = pts.map((v, k) => {
+      const sp = ks.get((k - 1 + n) % n),
+        sq = ks.get(k)
+      if (!sp && !sq) return v
+      const a = pts[(k - 1 + n) % n],
+        b = pts[(k + 1) % n],
+        dp = [v[0] - a[0], v[1] - a[1]],
+        dq = [b[0] - v[0], b[1] - v[1]],
+        cr = dp[0] * dq[1] - dp[1] * dq[0],
+        s1 = sp || [0, 0],
+        s2 = sq || [0, 0]
+      if (Math.abs(cr) < 0.17 * Math.hypot(...dp) * Math.hypot(...dq) || !cr) {
+        const s = sp || sq
+        return [r1(v[0] + s[0]), r1(v[1] + s[1])]
+      }
+      const r = [s2[0] - s1[0], s2[1] - s1[1]],
+        t = (r[0] * dq[1] - r[1] * dq[0]) / cr
+      return [r1(v[0] + s1[0] + t * dp[0]), r1(v[1] + s1[1] + t * dp[1])]
+    })
+    const ok =
+      Math.sign(sarea(np)) === Math.sign(sarea(pts)) &&
+      np.every((p, k) => {
+        const q = np[(k + 1) % n],
+          o = [pts[(k + 1) % n][0] - pts[k][0], pts[(k + 1) % n][1] - pts[k][1]],
+          w = [q[0] - p[0], q[1] - p[1]],
+          ol = Math.hypot(...o)
+        return ol < 1 || (w[0] * o[0] + w[1] * o[1] > 0 && Math.hypot(...w) >= Math.min(MINW, ol))
+      })
+    if (!ok) return false
+    next.push([ri, np])
+  }
+  for (const [ri, np] of next) rooms[ri].pts = np
+  return true
+}
+function meetWalls(rooms, items) {
+  const { E, links } = wallLinks(rooms),
+    par = E.map((_, i) => i),
+    mem = E.map((_, i) => [i]),
+    find = (i) => (par[i] === i ? i : (par[i] = find(par[i]))),
+    fixed = new Set()
+  for (const l of links) if (l.facing && l.gap < 0.5) fixed.add(l.i).add(l.j)
+  const unite = (i, j) => {
+    const a = find(i),
+      b = find(j)
+    if (a === b) return
+    const nr = E[i].n,
+      co = (e) => E[e].c[0] * nr[0] + E[e].c[1] * nr[1]
+    // never two walls of one room, or two walls that already meet rooms, on different lines
+    for (const x of mem[a])
+      for (const y of mem[b])
+        if (Math.abs(co(x) - co(y)) >= 0.5 && (E[x].ri === E[y].ri || (fixed.has(x) && fixed.has(y)))) return
+    par[b] = a
+    mem[a] = mem[a].concat(mem[b])
+  }
+  // a room's walls that carry on in a straight line move together
+  const same = (u, v) => Math.abs(u[0] - v[0]) < 0.01 && Math.abs(u[1] - v[1]) < 0.01
+  E.forEach((p, i) =>
+    E.forEach((q, j) => {
+      if (j > i && p.ri === q.ri && (same(p.b, q.a) || same(q.b, p.a)) && wallPair(p, q)?.gap < 0.5) unite(i, j)
+    }),
+  )
+  // only facing walls: walls along the same side that miss a little don't leave a gap
+  for (const l of links) if (l.facing) unite(l.i, l.j)
+  const plans = []
+  E.forEach((_, i) => {
+    const ms = mem[i]
+    if (find(i) !== i || new Set(ms.map((e) => E[e].ri)).size < 2) return
+    const nr = E[i].n,
+      co = (e) => E[e].c[0] * nr[0] + E[e].c[1] * nr[1],
+      fx = ms.find((e) => fixed.has(e)),
+      to =
+        fx !== undefined
+          ? co(fx)
+          : Math.round(ms.reduce((s, e) => s + E[e].L * co(e), 0) / ms.reduce((s, e) => s + E[e].L, 0)),
+      sh = new Map()
+    for (const e of ms) {
+      const dl = to - co(e)
+      if (Math.abs(dl) >= 0.05) sh.set(e, [nr[0] * dl, nr[1] * dl])
+    }
+    if (sh.size) plans.push({ sh, far: Math.max(...[...sh.values()].map((s) => Math.hypot(...s))) })
+  })
+  const done = new Set()
+  let walls = 0
+  for (const { sh } of plans.sort((a, b) => a.far - b.far)) {
+    if (!shiftWalls(rooms, E, sh)) continue
+    walls += sh.size
+    for (const [e, s] of sh)
+      for (const it of items)
+        if (!done.has(it) && onWallItem(it, E[e].a, E[e].d, E[e].L)) {
+          it.x = r1(it.x + s[0])
+          it.y = r1(it.y + s[1])
+          done.add(it)
+        }
+  }
+  return walls
+}
+// Works on copies, so nothing changes unless it all works out. An open room moves and
+// meets its neighbours as one room; its parts follow its outline afterwards.
+function connectRooms() {
+  if (outlines().length < 2) return toast('Add at least two rooms first')
+  const rooms = JSON.parse(JSON.stringify(S.rooms)),
+    shells = JSON.parse(JSON.stringify(S.shells)),
+    items = JSON.parse(JSON.stringify(S.items)),
+    phys = outlines(rooms, shells),
+    moved = slideRooms(phys, items),
+    walls = meetWalls(phys, items)
+  if (!moved && !walls)
+    return toast(`Nothing to connect. Rooms connect when their walls are less than ${REACH} cm apart.`)
+  if (!shells.every((sh) => applyShell(sh, rooms)))
+    return toast('Connecting would move a wall past a dotted line, so nothing was changed')
+  change(() => {
+    S.rooms = rooms
+    S.shells = shells
+    S.items = items
+  })
+  const n = (k, w) => `${k} ${w}${k > 1 ? 's' : ''}`
+  toast(
+    (moved ? `Moved ${n(moved, 'room')}${walls ? ` and ${n(walls, 'wall')}` : ''}` : `Moved ${n(walls, 'wall')}`) +
+      ' so the walls meet',
+    true,
+  )
+}
+
 // Resize cursor pointing across the wall from a to b.
 function wallCursor(a, b) {
   const g = ((((Math.atan2(b[0] - a[0], a[1] - b[1]) * 180) / Math.PI) % 180) + 180) % 180
@@ -1073,42 +1849,59 @@ function act(a) {
       })
     case '3d':
       return open3D(k === 'room' ? o.id : k === 'item' ? roomOf(o)?.id || 'all' : 'all')
+    case 'split':
+      return setMode(ui.mode === 'split' ? null : 'split')
+    case 'connect':
+      return connectRooms()
   }
   if (!o) return
   if (a === 'del') {
-    const kd = k === 'room' ? S.items.filter((i) => inRoom(i, o)) : []
+    // a part of an open room goes with the whole room
+    const sp = k === 'room' ? space(o) : null,
+      kd = sp ? sp.kids.map((c) => c.i) : []
     change(() => {
-      if (k === 'room') {
-        S.rooms = S.rooms.filter((x) => x !== o)
+      if (sp) {
+        S.rooms = S.rooms.filter((x) => !sp.zs.includes(x))
+        S.shells = S.shells.filter((h) => h !== sp.g)
         S.items = S.items.filter((i) => !kd.includes(i))
       } else S.items = S.items.filter((x) => x !== o)
       ui.sel = null
     })
-    toast(
-      k === 'room'
-        ? `Deleted ${o.name}${kd.length ? ` and the ${kd.length} pieces in it` : ''}`
-        : `Deleted ${o.n}`,
-      true,
-    )
+    const what = sp && sp.zs.length > 1 ? sp.zs.map((z) => z.name).join(' and ') : o.name || o.n
+    toast(`Deleted ${what}${kd.length ? ` and the ${kd.length} pieces in it` : ''}`, true)
   } else if (a === 'rmv') rmVertex(ui.vsel)
-  else if (a === 'dup') {
-    const c =
-      k === 'room'
-        ? { ...o, id: uid(), name: o.name + ' copy', pts: o.pts.map(([x, y]) => [x + 30, y + 30]) }
-        : { ...o, id: uid(), x: o.x + 30, y: o.y + 30 }
+  else if (a === 'dup')
     change(() => {
-      ;(k === 'room' ? S.rooms : S.items).push(c)
+      const c = k === 'room' ? dupSpace(o) : { ...o, id: uid(), x: o.x + 30, y: o.y + 30 }
+      if (k === 'item') S.items.push(c)
       ui.sel = { k, id: c.id }
+      ui.vsel = null
     })
-  } else if (a === 'rot' && k === 'item')
+  else if (a === 'rot' && k === 'item')
     change(() => {
       o.r = ((o.r || 0) + 90) % 360
     })
+  else if (a === 'mirror' && k === 'item')
+    change(() => {
+      if (o.fx) delete o.fx
+      else o.fx = true
+    })
+  else if (a === 'swing' && k === 'item')
+    // into the room on the other side of the wall, still hinged at the same end: turn it
+    // round its wall line and mirror it
+    change(() => {
+      const th = ((o.r || 0) * Math.PI) / 180
+      o.x = r1(o.x - o.d * Math.sin(th))
+      o.y = r1(o.y + o.d * Math.cos(th))
+      o.r = ((o.r || 0) + 180) % 360
+      if (o.fx) delete o.fx
+      else o.fx = true
+    })
   else if (a === 'rot' && k === 'room') {
-    const kd = kidsOf(o),
-      orig = JSON.parse(JSON.stringify(o))
-    change(() => rotRoom(o, orig, kd, 90))
-  } else if (a === 'back' && k === 'item')
+    const sp = space(o)
+    change(() => turnSpace(sp, 90))
+  } else if (a === 'join' && k === 'room') joinParts(o)
+  else if (a === 'back' && k === 'item')
     change(() => {
       S.items = [o, ...S.items.filter((x) => x !== o)]
     })
@@ -1128,8 +1921,14 @@ $('#lib').addEventListener('click', (e) => {
   else if (b.dataset.p) addPreset(PALL[+b.dataset.p])
 })
 $('#stage').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-act]')
+  const b = e.target.closest('button[data-act]'),
+    so = e.target.closest('button[data-sopen]'),
+    tu = e.target.closest('button[data-turn]')
   if (b) act(b.dataset.act)
+  else if (so) {
+    ui.splitOpen = so.dataset.sopen === '1'
+    renderPlan()
+  } else if (tu) turnCut(+tu.dataset.turn)
 })
 const insp = $('#insp')
 insp.addEventListener('change', (e) => {
@@ -1139,17 +1938,20 @@ insp.addEventListener('change', (e) => {
   if (t.dataset.e !== undefined) {
     const v = parseFloat(t.value)
     if (!(v >= 5)) return renderInsp()
-    const i = +t.dataset.e,
-      n = o.pts.length,
-      a = o.pts[i],
-      b = o.pts[(i + 1) % n],
-      L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
-    return change(() => {
-      o.pts[(i + 1) % n] = [
-        Math.round(a[0] + ((b[0] - a[0]) / L) * v),
-        Math.round(a[1] + ((b[1] - a[1]) / L) * v),
-      ]
-    })
+    const g = geo(o),
+      i = +t.dataset.e,
+      n = g.pts.length,
+      a = g.pts[i],
+      b = g.pts[(i + 1) % n],
+      L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1,
+      np = g.pts.map((q) => [...q]),
+      snap = JSON.stringify(S)
+    np[(i + 1) % n] = [Math.round(a[0] + ((b[0] - a[0]) / L) * v), Math.round(a[1] + ((b[1] - a[1]) / L) * v)]
+    if (!setOutline(o, np)) {
+      toast('At that length a dotted line would no longer fit. Move the line first.')
+      return renderInsp()
+    }
+    return commit(snap)
   }
   const f = t.dataset.f
   if (!f) return
@@ -1206,7 +2008,8 @@ const pt = (e) => {
     v = ui.view
   return { x: v.x + (e.clientX - r.left) / v.k, y: v.y + (e.clientY - r.top) / v.k }
 }
-let drag = null
+let drag = null,
+  lastCut = 0
 const pts = new Map()
 svg.addEventListener('pointerdown', (e) => {
   if (e.button === 2 || !ui.view) return
@@ -1231,15 +2034,25 @@ svg.addEventListener('pointerdown', (e) => {
     drag = { m: 'pan', cx: e.clientX, cy: e.clientY, v: { ...ui.view } }
     return
   }
+  if (ui.mode === 'split') {
+    drag = { m: 'cut', p, moved: false }
+    ui.cut = cutAt(p)
+    sched()
+    return
+  }
   if (h && selObj()) {
+    // a room's handles work on its walls: the whole open room's, for a part of one
     const o = selObj(),
+      g = ui.sel.k === 'room' ? geo(o) : null,
       hn = h.dataset.h,
       snap = JSON.stringify(S)
     if (hn[0] === 'm') {
       const i = +hn.slice(1),
-        a = o.pts[i],
-        b = o.pts[(i + 1) % o.pts.length]
-      o.pts.splice(i + 1, 0, [sn((a[0] + b[0]) / 2), sn((a[1] + b[1]) / 2)])
+        a = g.pts[i],
+        b = g.pts[(i + 1) % g.pts.length],
+        np = g.pts.map((q) => [...q])
+      np.splice(i + 1, 0, [sn((a[0] + b[0]) / 2), sn((a[1] + b[1]) / 2)])
+      if (!setOutline(o, np)) return
       ui.vsel = i + 1
       drag = { m: 'v', vi: i + 1, p, snap, moved: true }
       renderPlan()
@@ -1255,16 +2068,37 @@ svg.addEventListener('pointerdown', (e) => {
     if (hn[0] === 'w') {
       const i = +hn.slice(1)
       ui.vsel = null
-      drag = { m: 'w', g: wallDrag(o, i), hw: i, p, snap, moved: false }
+      drag = { m: 'w', g: wallDrag(g, i), hw: i, p, snap, moved: false }
       renderPlan()
       renderInsp()
+      return
+    }
+    if (hn[0] === 'c' || hn[0] === 'k') {
+      // a dotted line: move it across (c) or turn it about its middle (k)
+      const i = +hn.slice(1),
+        c = g.cuts[i]
+      if (!c) return
+      ui.vsel = null
+      drag = {
+        m: hn[0] === 'c' ? 'cmove' : 'cturn',
+        i,
+        c,
+        p0: [...c.p],
+        d0: [...c.d],
+        // the turn handle's angle from the line, so the line turns with the handle
+        off: Math.atan2(c.d[1], c.d[0]) - Math.atan2(p.y - c.p[1], p.x - c.p[0]),
+        p,
+        snap,
+        moved: false,
+      }
+      renderPlan()
       return
     }
     drag = {
       m: hn,
       p,
       o: JSON.parse(JSON.stringify(o)),
-      kids: hn === 'rrot' ? kidsOf(o) : [],
+      sp: hn === 'rrot' ? space(o) : null,
       snap,
       moved: false,
     }
@@ -1275,9 +2109,14 @@ svg.addEventListener('pointerdown', (e) => {
     ui.sel = { k: t.dataset.k, id: t.dataset.id }
     if (!same) ui.vsel = null
     const o = selObj()
-    const kids =
-      ui.sel.k === 'room' ? S.items.filter((i) => inRoom(i, o)).map((i) => ({ i, x: i.x, y: i.y })) : []
-    drag = { m: 'move', p, o: JSON.parse(JSON.stringify(o)), kids, snap: JSON.stringify(S), moved: false }
+    drag = {
+      m: 'move',
+      p,
+      o: JSON.parse(JSON.stringify(o)),
+      sp: ui.sel.k === 'room' ? space(o) : null,
+      snap: JSON.stringify(S),
+      moved: false,
+    }
     renderPlan()
     renderInsp()
     return
@@ -1292,7 +2131,23 @@ svg.addEventListener('pointerdown', (e) => {
 })
 svg.addEventListener('pointermove', (e) => {
   if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.clientX, e.clientY])
-  if (!drag) return
+  if (!drag) {
+    // show where a click would split
+    if (ui.mode === 'split' && ui.view && e.pointerType !== 'touch') {
+      ui.hover = pt(e)
+      ui.cut = cutAt(ui.hover)
+      sched()
+    }
+    return
+  }
+  if (drag.m === 'cut') {
+    const p = pt(e)
+    ui.hover = p
+    if (!drag.moved && Math.hypot(p.x - drag.p.x, p.y - drag.p.y) * ui.view.k < 6) return
+    drag.moved = true
+    ui.cut = cutLine(drag.p, p)
+    return sched()
+  }
   if (drag.m === 'pinch') {
     if (pts.size < 2) return
     const [a, b] = [...pts.values()]
@@ -1318,35 +2173,69 @@ svg.addEventListener('pointermove', (e) => {
   if (!drag.moved && Math.hypot(dx, dy) * ui.view.k < 3) return
   drag.moved = true
   if (drag.m === 'move') {
-    let ddx, ddy
-    if (ui.sel.k === 'room') {
-      const f = a.pts[0]
-      ddx = sn(f[0] + dx) - f[0]
-      ddy = sn(f[1] + dy) - f[1]
-      o.pts = a.pts.map(([x, y]) => [x + ddx, y + ddy])
+    if (drag.sp) {
+      const f = drag.sp.o.g.pts[0]
+      slideSpace(drag.sp, sn(f[0] + dx) - f[0], sn(f[1] + dy) - f[1])
     } else {
       o.x = sn(a.x + dx)
       o.y = sn(a.y + dy)
-      ddx = o.x - a.x
-      ddy = o.y - a.y
-    }
-    for (const c of drag.kids) {
-      c.i.x = c.x + ddx
-      c.i.y = c.y + ddy
+      o.r = a.r
+      // doors and windows settle into a wall near them (hold Alt to place them freely)
+      const f = (o.t === 'door' || o.t === 'window') && !e.altKey && wallFit(o)
+      if (f) Object.assign(o, f)
     }
   } else if (drag.m === 'rrot') {
-    const b = bb(a.pts),
+    const b = bb(drag.sp.o.g.pts),
       ang = (Math.atan2(p.y - (b.y + b.h / 2), p.x - (b.x + b.w / 2)) * 180) / Math.PI + 90
     let g = e.altKey ? Math.round(ang) : Math.round(ang / 15) * 15
     g = ((g % 360) + 360) % 360
     if (g > 180) g -= 360
     drag.ang = g
-    rotRoom(o, a, drag.kids, g)
+    turnSpace(drag.sp, g)
+  } else if (drag.m === 'cmove') {
+    // across the line, snapped: a line along the grid lands on grid lines
+    const { c, p0, d0 } = drag,
+      L = Math.hypot(...d0) || 1,
+      n = [-d0[1] / L, d0[0] / L]
+    let q
+    if (Math.abs(d0[1]) < 1e-9) q = [p0[0], sn(p0[1] + dy)]
+    else if (Math.abs(d0[0]) < 1e-9) q = [sn(p0[0] + dx), p0[1]]
+    else {
+      const t = sn(dx * n[0] + dy * n[1])
+      q = [r1(p0[0] + n[0] * t), r1(p0[1] + n[1] * t)]
+    }
+    const was = c.p
+    c.p = q
+    if (!applyShell(geo(o))) c.p = was
+  } else if (drag.m === 'cturn') {
+    // turns with the handle; snaps along or square to the room's walls, else 15° steps (Alt: free)
+    const { c, p0 } = drag,
+      raw = Math.atan2(p.y - p0[1], p.x - p0[0]) + drag.off,
+      deg = (raw * 180) / Math.PI
+    let to = e.altKey ? Math.round(deg) : Math.round(deg / 15) * 15
+    if (!e.altKey) {
+      let best = 5
+      for (const w of roomWalls(geo(o).pts)) {
+        const wa = (Math.atan2(w.d[1], w.d[0]) * 180) / Math.PI,
+          df = ((((deg - wa) % 90) + 135) % 90) - 45
+        if (Math.abs(df) < best) {
+          best = Math.abs(df)
+          to = deg - df
+        }
+      }
+    }
+    const r = (to * Math.PI) / 180,
+      was = [c.p, c.d]
+    c.p = [...p0]
+    c.d = [Math.round(Math.cos(r) * 1e9) / 1e9, Math.round(Math.sin(r) * 1e9) / 1e9]
+    if (applyShell(geo(o))) drag.ang = Math.round((((to % 180) + 180) % 180) * 10) / 10
+    else [c.p, c.d] = was
   } else if (drag.m === 'v') {
-    const n = o.pts.length,
+    const G = geo(o),
+      n = G.pts.length,
       vi = drag.vi,
-      pr = o.pts[(vi - 1 + n) % n],
-      nx = o.pts[(vi + 1) % n]
+      pr = G.pts[(vi - 1 + n) % n],
+      nx = G.pts[(vi + 1) % n]
     let x = sn(p.x),
       y = sn(p.y)
     if (e.shiftKey) {
@@ -1363,7 +2252,9 @@ svg.addEventListener('pointermove', (e) => {
         if (Math.abs(y - q[1]) < tl) y = q[1]
       }
     }
-    o.pts[vi] = [x, y]
+    const np = G.pts.map((q) => [...q])
+    np[vi] = [x, y]
+    setOutline(o, np)
   } else if (drag.m === 'w') {
     const g = drag.g,
       raw = dx * g.nv[0] + dy * g.nv[1]
@@ -1380,11 +2271,12 @@ svg.addEventListener('pointermove', (e) => {
     }
     d = clamp(d, g.lo, g.hi)
     const r = wallPts(g, d)
-    o.pts = r.pts
+    // past a dotted line the wall stops where it last fitted
+    if (!setOutline(o, r.pts)) return
     drag.hw = r.hw
     for (const c of g.kids) {
-      c.i.x = Math.round((c.x + g.nv[0] * d) * 10) / 10
-      c.i.y = Math.round((c.y + g.nv[1] * d) * 10) / 10
+      c.i.x = r1(c.x + g.nv[0] * d)
+      c.i.y = r1(c.y + g.nv[1] * d)
     }
   } else if (drag.m === 'rot') {
     const ang = (Math.atan2(p.y - (a.y + a.d / 2), p.x - (a.x + a.w / 2)) * 180) / Math.PI + 90
@@ -1402,6 +2294,18 @@ const endDrag = (e) => {
     }
     return
   }
+  if (drag.m === 'cut') {
+    const c = e.type === 'pointerup' && ui.cut
+    drag = null
+    if (c) {
+      lastCut = Date.now()
+      doSplit(c)
+    } else {
+      if (e.type === 'pointerup') toast('Point inside a room, away from its walls, to split it')
+      sched()
+    }
+    return
+  }
   if (drag.moved && drag.snap) {
     hist.push(drag.snap)
     if (hist.length > 120) hist.shift()
@@ -1409,10 +2313,19 @@ const endDrag = (e) => {
     renderInsp()
   }
   if (drag.moved) persist()
-  if (drag.m === 'w') sched()
+  const redraw = drag.m !== 'pan'
   drag = null
+  if (redraw) sched()
 }
+svg.addEventListener('pointerleave', () => {
+  if (ui.mode && !drag && ui.cut) {
+    ui.cut = null
+    sched()
+  }
+})
 svg.addEventListener('dblclick', (e) => {
+  // a quick second click after a split is not a request for 3D
+  if (ui.mode || Date.now() - lastCut < 600) return
   const h = e.target.closest('[data-h]')
   if (h) {
     if (h.dataset.h[0] === 'v') rmVertex(+h.dataset.h.slice(1))
@@ -2364,7 +3277,7 @@ function init3() {
   sun.shadow.bias = -0.0006
   scene.add(sun)
   scene.add(sun.target)
-  T3 = { r, scene, camera, sun, raf: 0, walls: [], g: null, mats: {} }
+  T3 = { r, scene, camera, sun, raf: 0, walls: [], doors: [], g: null, mats: {} }
   const ro3 = new ResizeObserver(size3)
   ro3.observe($('#v3stage'))
   return true
@@ -2390,6 +3303,7 @@ function build3() {
   T3.g = g
   scene.add(g)
   T3.walls = []
+  T3.doors = []
   scene.background = new THREE.Color(getComputedStyle($('#v3stage')).backgroundColor || '#fbf9f6')
   const GL = { transparent: true, opacity: 0.28, roughness: 0.1 }
   const M = (c, o) => {
@@ -2409,7 +3323,9 @@ function build3() {
     par.add(m)
     return m
   }
-  const rooms = v3room === 'all' ? S.rooms : S.rooms.filter((m) => m.id === v3room)
+  // one part of an open room shows the whole room, looking from that part
+  const pick = S.rooms.find((m) => m.id === v3room),
+    rooms = !pick ? S.rooms : pick.shell ? S.rooms.filter((m) => m.shell === pick.shell) : [pick]
   const allp = rooms.flatMap((m) => m.pts),
     b = allp.length ? bb(allp) : S.items.length ? bounds() : { x: 0, y: 0, w: 400, h: 400 }
   Object.assign(T3, {
@@ -2417,7 +3333,7 @@ function build3() {
     cx: b.x + b.w / 2,
     cz: b.y + b.h / 2,
     R: Math.max(b.w, b.h) / 2,
-    lp: rooms.length === 1 ? labelPt(rooms[0].pts) : [b.x + b.w / 2, b.y + b.h / 2],
+    lp: pick ? labelPt(pick.pts) : rooms.length === 1 ? labelPt(rooms[0].pts) : [b.x + b.w / 2, b.y + b.h / 2],
   })
   const R0 = T3.R + 300,
     sun = T3.sun
@@ -2472,7 +3388,10 @@ function build3() {
         y1: i.t === 'door' ? Math.min(210, H - 10) : Math.min(210, H - 10),
       }
     })
-  const seen = new Set()
+  // the dotted lines of open rooms: no wall there
+  const seen = new Set(),
+    chords = S.shells.flatMap((sh) => carve(sh)?.chords || []),
+    onChord = (a, c) => chords.some(({ X, Y }) => dseg(a[0], a[1], X, Y) < 1 && dseg(c[0], c[1], X, Y) < 1)
   for (const m of rooms) {
     const wc = okHex(m.wall || pal(m.pal)?.cols[0]?.h || '#f2efea'),
       mat = M(wc)
@@ -2481,7 +3400,7 @@ function build3() {
         .map((q) => q.map(Math.round).join(','))
         .sort()
         .join('|')
-      if (seen.has(key)) continue
+      if (seen.has(key) || onChord(a, c)) continue
       seen.add(key)
       const dx = c[0] - a[0],
         dz = c[1] - a[1],
@@ -2509,8 +3428,9 @@ function build3() {
           add(new THREE.BoxGeometry(e - s, y1 - y0, 10), mat, (s + e) / 2, (y0 + y1) / 2, 0, wg)
       }
       let cur = -5
-      for (const [s, e, y0, y1] of sp) {
-        if (s < cur) continue
+      for (let [s, e, y0, y1] of sp) {
+        if (e <= cur) continue
+        s = Math.max(s, cur)
         piece(cur, s, 0, H)
         piece(s, e, 0, y0)
         piece(s, e, y1, H)
@@ -2524,6 +3444,7 @@ function build3() {
     const o = new THREE.Group()
     o.position.set(i.x + i.w / 2, 0, i.y + i.d / 2)
     o.rotation.y = (-(i.r || 0) * Math.PI) / 180
+    if (i.fx) o.scale.x = -1
     g.add(o)
     const q = new THREE.Group()
     q.position.set(-i.w / 2, 0, -i.d / 2)
@@ -2691,10 +3612,20 @@ function build3() {
         break
       case 'door': {
         const hh = Math.min(210, H - 10)
-        B(0, 0, 0, 4, hh - 4, d, '#f0ebe3')
         B(-2, 0, d - 7, 4, hh, 14, '#ffffff')
         B(w - 2, 0, d - 7, 4, hh, 14, '#ffffff')
         B(-2, hh - 4, d - 7, w + 4, 4, 14, '#ffffff')
+        // the leaf turns on its hinge at the wall: shut it fills the opening, open it
+        // stands square to the wall, swung into the room
+        const hp = new THREE.Group()
+        hp.position.set(2, 0, d)
+        q.add(hp)
+        const dr = { i, hp, cur: i.shut ? 0 : Math.PI / 2 },
+          parts = [add(new THREE.BoxGeometry(w - 4, hh - 4, 4), M('#f0ebe3'), (w - 4) / 2, (hh - 4) / 2, 0, hp)]
+        for (const z of [-4, 4]) parts.push(add(new THREE.SphereGeometry(2.5, 12, 8), M('#a39a8c'), w - 14, 100, z, hp))
+        for (const m of parts) m.userData.door = dr
+        hp.rotation.y = dr.cur
+        T3.doors.push(dr)
         break
       }
       case 'window': {
@@ -2759,6 +3690,15 @@ function loop3() {
   cancelAnimationFrame(T3.raf)
   const f = () => {
     if (v3.hidden) return
+    // doors swing to where they should be
+    for (const dr of T3.doors) {
+      const to = dr.i.shut ? 0 : Math.PI / 2
+      if (dr.cur !== to) {
+        dr.cur = Math.abs(to - dr.cur) < 0.1 ? to : dr.cur + Math.sign(to - dr.cur) * 0.1
+        dr.hp.rotation.y = dr.cur
+        cam3.dirty = true
+      }
+    }
     if (cam3.dirty) {
       cam3.dirty = false
       upd3()
@@ -2780,11 +3720,31 @@ c3.addEventListener('pointerdown', (e) => {
     c3.setPointerCapture(e.pointerId)
   } catch (x) {}
   p3.set(e.pointerId, [e.clientX, e.clientY])
-  d3 = { pan: e.button === 2 || e.shiftKey, d0: p3.size === 2 ? pd() : 0, r0: cam3.r }
+  d3 = { pan: e.button === 2 || e.shiftKey, d0: p3.size === 2 ? pd() : 0, r0: cam3.r, x0: e.clientX, y0: e.clientY }
   c3.style.cursor = 'grabbing'
 })
+// The door under the pointer, if nothing visible stands in front of it.
+function door3At(e) {
+  if (!T3?.doors.length || !THREE) return null
+  const r = c3.getBoundingClientRect(),
+    rc = T3.rc || (T3.rc = new THREE.Raycaster()),
+    seen = (o) => {
+      for (; o; o = o.parent) if (!o.visible) return false
+      return true
+    }
+  rc.setFromCamera(
+    new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1),
+    T3.camera,
+  )
+  const hit = rc.intersectObject(T3.g, true).find((h) => !h.object.material.transparent && seen(h.object))
+  return hit?.object.userData.door || null
+}
 c3.addEventListener('pointermove', (e) => {
-  if (!p3.has(e.pointerId) || !d3) return
+  if (!d3) {
+    if (e.pointerType === 'mouse') c3.style.cursor = door3At(e) ? 'pointer' : ''
+    return
+  }
+  if (!p3.has(e.pointerId)) return
   const pr = p3.get(e.pointerId)
   p3.set(e.pointerId, [e.clientX, e.clientY])
   if (p3.size === 2) {
@@ -2812,6 +3772,15 @@ c3.addEventListener('pointermove', (e) => {
 })
 const up3 = (e) => {
   p3.delete(e.pointerId)
+  // a click, not a drag: open or shut the door under it
+  if (e.type === 'pointerup' && d3 && !p3.size && !d3.d0 && Math.hypot(e.clientX - d3.x0, e.clientY - d3.y0) < 5) {
+    const dr = door3At(e)
+    if (dr) {
+      if (dr.i.shut) delete dr.i.shut
+      else dr.i.shut = true
+      persist()
+    }
+  }
   if (!p3.size) {
     d3 = null
     c3.style.cursor = ''
@@ -2874,6 +3843,8 @@ function route() {
   const h = location.hash.slice(1)
   if (TABS.includes(h) && h !== ui.tab) {
     ui.tab = h
+    ui.mode = null
+    ui.cut = null
     render()
     persist()
   }
@@ -2900,6 +3871,8 @@ addEventListener('keydown', (e) => {
     return
   }
   if (typing) return
+  if (ui.mode && e.key === 'Escape') return setMode(null)
+  if (ui.mode === 'split' && k === 'r' && !mod) return turnCut(e.shiftKey ? -1 : 1)
   if (ui.tab === 'plan' && ui.sel) {
     const o = selObj()
     if (!o) return
@@ -2910,10 +3883,10 @@ addEventListener('keydown', (e) => {
       change(() => {
         o.r = ((((o.r || 0) + (e.shiftKey ? -90 : 90)) % 360) + 360) % 360
       })
+    else if (k === 'm' && !mod && ui.sel.k === 'item') act('mirror')
     else if (k === 'r' && !mod && ui.sel.k === 'room') {
-      const kd = kidsOf(o),
-        orig = JSON.parse(JSON.stringify(o))
-      change(() => rotRoom(o, orig, kd, e.shiftKey ? -90 : 90))
+      const sp = space(o)
+      change(() => turnSpace(sp, e.shiftKey ? -90 : 90))
     } else if (mod && k === 'd') {
       e.preventDefault()
       act('dup')
@@ -2926,17 +3899,13 @@ addEventListener('keydown', (e) => {
       const s = e.shiftKey ? 50 : 5,
         dx = e.key === 'ArrowLeft' ? -s : e.key === 'ArrowRight' ? s : 0,
         dy = e.key === 'ArrowUp' ? -s : e.key === 'ArrowDown' ? s : 0
-      const kids = ui.sel.k === 'room' ? S.items.filter((i) => inRoom(i, o)) : []
+      const sp = ui.sel.k === 'room' ? space(o) : null
       change(() => {
-        if (ui.sel.k === 'room') o.pts = o.pts.map(([x, y]) => [x + dx, y + dy])
+        if (sp) slideSpace(sp, dx, dy)
         else {
           o.x += dx
           o.y += dy
         }
-        kids.forEach((i) => {
-          i.x += dx
-          i.y += dy
-        })
       })
     }
   }

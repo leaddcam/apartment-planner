@@ -264,9 +264,40 @@ main {
 #plan [data-h] {
   cursor: pointer;
 }
-#plan [data-h^='w']:hover {
+#plan [data-h^='w']:hover,
+#plan [data-h^='c']:hover {
   stroke: var(--acc);
   stroke-opacity: 0.3;
+}
+#plan.cutting,
+#plan.cutting * {
+  cursor: crosshair !important;
+}
+/* The split mode bar: its own row under the tool buttons, clear of the toast */
+.mhint {
+  flex-basis: 100%;
+  display: flex;
+}
+.mhint[hidden] {
+  display: none;
+}
+.mbox {
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 6px 6px 14px;
+  font-size: 14px;
+  background: var(--bg);
+  border: 1px solid var(--acc);
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+}
+.tools .mbox button {
+  min-height: 36px;
+  font-size: 13px;
+  box-shadow: none;
 }
 #plan .fu * {
   vector-effect: non-scaling-stroke;

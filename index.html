@@ -41,7 +41,10 @@
             ><button data-act="zin" aria-label="Zoom in">+</button><button data-act="fit">Fit</button
             ><button data-act="3d" title="See the selected room in 3D">3D view</button
             ><button data-act="snap" id="t-snap" title="Snap to 5 cm">Snap</button
-            ><button data-act="labels" id="t-lab">Labels</button>
+            ><button data-act="labels" id="t-lab">Labels</button
+            ><button data-act="split" id="t-split" title="Split a room in two, with a wall or open">Split room</button
+            ><button data-act="connect" title="Slide rooms together until their walls meet">Connect rooms</button>
+            <div class="mhint" id="mhint" role="status" hidden></div>
           </div>
           <div class="scale" id="scale"></div>
           <div class="snote" id="snote" hidden>
@@ -79,7 +82,7 @@
         <canvas id="v3c"></canvas>
         <div id="v3msg">Loading 3D…</div>
         <div class="v3hint">
-          Drag to look around · right-drag or Shift-drag to move · scroll or pinch to zoom
+          Drag to look around · right-drag or Shift-drag to move · scroll or pinch to zoom · click a door to open or close it
         </div>
       </div>
     </div>

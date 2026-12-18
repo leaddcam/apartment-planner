@@ -65,4 +65,4 @@ vite.config.js        Kobler tillegget til Vite
 | 3D | 3D-visningen med three.js. Hvert møbel bygges av bokser og sylindre i `build3()` | Nytt møbel i 3D: en `case` i bryteren i `build3()` |
 | app | Fanebytte, tastatursnarveier og oppstart (`boot`) | |
 
-Alle mål er i centimeter. Rom lagres som hjørnepunkter (`pts: [[x, y], …]`), møbler som øvre venstre hjørne (`x`, `y`), bredde `w`, dybde `d` og rotasjon `r` i grader.
+Alle mål er i centimeter. Rom lagres som hjørnepunkter (`pts: [[x, y], …]`), møbler som øvre venstre hjørne (`x`, `y`), bredde `w`, dybde `d` og rotasjon `r` i grader. Et rom som er delt med bare en stiplet linje (åpen løsning, som kjøkken og stue), er ett rom med vegger i `shells`: omrisset (`pts`) og delelinjene (`cuts`, hver gjennom punktet `p` i retning `d`). Hver del er et eget rom i `rooms`, med eget navn, gulv og egne møbler; `shell` peker på omrisset og `sig` sier hvilken side av hver linje delen ligger på. Hjørnene til delene regnes ut fra omrisset og linjene.

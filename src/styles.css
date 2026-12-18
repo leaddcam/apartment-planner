@@ -264,6 +264,10 @@ main {
 #plan [data-h] {
   cursor: pointer;
 }
+#plan [data-h^='w']:hover {
+  stroke: var(--acc);
+  stroke-opacity: 0.3;
+}
 #plan .fu * {
   vector-effect: non-scaling-stroke;
 }

@@ -688,6 +688,12 @@ function renderPlan() {
     s += `<polygon data-k="room" data-id="${esc(m.id)}" points="${P2(m.pts)}" fill="${okHex(m.floor)}"/>`
   for (const m of S.rooms)
     s += `<polygon points="${P2(m.pts)}" fill="none" stroke="var(--wall)" stroke-width="10" stroke-linejoin="miter" stroke-miterlimit="8" pointer-events="none"/>`
+  // Grab bands for the selected room's walls, under the furniture so doors and windows stay clickable
+  if (so && sel.k === 'room')
+    edges(so.pts).forEach(([a, b], i) => {
+      if (a[0] !== b[0] || a[1] !== b[1])
+        s += `<line data-h="w${i}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="transparent" stroke-width="${16 * u}" pointer-events="stroke" style="cursor:${wallCursor(a, b)}"><title>Drag to move this wall in or out</title></line>`
+    })
   const fs = 12 * u
   for (const m of S.rooms) {
     const tc = ct(m.floor),
@@ -746,7 +752,7 @@ function renderPlan() {
       let ang = (Math.atan2(dy, dx) * 180) / Math.PI
       if (ang > 90) ang -= 180
       if (ang < -90) ang += 180
-      if (ui.hwall === i)
+      if (ui.hwall === i || (drag?.m === 'w' && drag.hw === i))
         s += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="var(--acc)" stroke-width="${7 * u}" pointer-events="none"/>`
       if (L * k > 34)
         s += `<text transform="translate(${mx + nx * 17 * u} ${my + ny * 17 * u}) rotate(${ang})" text-anchor="middle" dominant-baseline="middle" font-size="${fs}" font-weight="700" fill="var(--acc)">${(L / 100).toFixed(2)} m</text>`
@@ -808,7 +814,7 @@ function renderInsp() {
       : ''
   }
   <div class="lbl" style="margin-top:18px">Shopping</div><p style="margin:4px 0"><b>${money(tb)}</b> still to buy of ${money(pl)} planned. <a href="#shopping" style="color:var(--acc)">Open list</a></p>
-  <div class="keys">Drag rooms and furniture to move them; a room brings its furniture along. Select a room to reshape it by its corners, and double-click a room to see it in 3D. Drag the orange dot to rotate furniture, or press R. Delete removes, Ctrl+Z undoes, arrow keys nudge. Scroll to pan, Ctrl+scroll or pinch to zoom.</div>`
+  <div class="keys">Drag rooms and furniture to move them; a room brings its furniture along. Select a room to reshape it by its walls and corners, and double-click a room to see it in 3D. Drag the orange dot to rotate furniture, or press R. Delete removes, Ctrl+Z undoes, arrow keys nudge. Scroll to pan, Ctrl+scroll or pinch to zoom.</div>`
     return
   }
   if (ui.sel.k === 'room') {
@@ -833,7 +839,7 @@ function renderInsp() {
         `<div class="fld"><label for="i-e${i}">Wall ${i + 1}, cm</label><input id="i-e${i}" type="number" inputmode="numeric" data-e="${i}" value="${Math.round(Math.hypot(c[0] - a[0], c[1] - a[1]))}"></div>`,
     )
     .join('')}</div>
-  <p class="mut" style="font-size:14px;margin:4px 0">On the plan: drag a corner to move it, drag a small dot on a wall to add a corner, double-click a corner to remove it. Hold Shift for 15° angles.</p>
+  <p class="mut" style="font-size:14px;margin:4px 0">On the plan: drag a wall to push it out or pull it in, drag a corner to move it, drag a small dot on a wall to add a corner, double-click a corner to remove it. Hold Shift for 15° angles.</p>
   ${ui.vsel != null && ui.vsel < n && n > 3 ? `<button data-act="rmv" style="width:100%">Remove corner ${ui.vsel + 1}</button>` : ''}</details>
   <div class="fld"><span class="lbl">Floor</span><div class="sw">${FLOORS.map(([nm, c]) => sw(c, nm, 'floor')).join('')}<input type="color" aria-label="Custom floor colour" data-f="floor" value="${okHex(m.floor)}"></div></div>
   <div class="fld"><span class="lbl">Walls</span><div class="sw">${[...WALLS, ...palCols().map((c) => [c.n, c.h])].map(([nm, c]) => sw(c, nm, 'wall')).join('')}<input type="color" aria-label="Custom wall colour" data-f="wall" value="${wc}"></div></div>
@@ -936,6 +942,93 @@ function rmVertex(i) {
     o.pts.splice(i, 1)
     ui.vsel = null
   })
+}
+// Moving a whole wall: it slides along its normal, and each wall beside it keeps its
+// direction and gets longer or shorter to meet it. A neighbour that runs in line with
+// the wall gets a new corner instead, so the wall steps out from it. Doors and windows
+// on the wall come along. wallDrag works out the plan when the drag starts; wallPts
+// gives the corners for a move of d cm.
+const MINW = 5
+function wallDrag(o, i) {
+  const pts = o.pts.map((p) => [...p]),
+    n = pts.length,
+    dot = (p, q) => p[0] * q[0] + p[1] * q[1],
+    A = pts[i],
+    B = pts[(i + 1) % n],
+    L = Math.hypot(B[0] - A[0], B[1] - A[1]),
+    e = [(B[0] - A[0]) / L, (B[1] - A[1]) / L],
+    nv = [-e[1], e[0]]
+  // far: the other end of the neighbouring wall; q: the corner it shares with this one.
+  // null means the neighbour runs (nearly) in line, so it gets a step instead.
+  const side = (far, q) => {
+    const l = Math.hypot(q[0] - far[0], q[1] - far[1])
+    if (!l) return null
+    const u = [(q[0] - far[0]) / l, (q[1] - far[1]) / l],
+      c = dot(u, nv)
+    return Math.abs(c) > 0.17 ? { l, u, c } : null
+  }
+  const sa = side(pts[(i - 1 + n) % n], A),
+    sb = side(pts[(i + 2) % n], B)
+  // Each wall that changes stays at least MINW long: a + b·d ≥ MINW.
+  let lo = -Infinity,
+    hi = Infinity
+  const keep = (a, b) => {
+    if (b > 1e-9) lo = Math.max(lo, (MINW - a) / b)
+    else if (b < -1e-9) hi = Math.min(hi, (MINW - a) / b)
+  }
+  if (sa) keep(sa.l, 1 / sa.c)
+  if (sb) keep(sb.l, 1 / sb.c)
+  keep(L, (sb ? dot(sb.u, e) / sb.c : 0) - (sa ? dot(sa.u, e) / sa.c : 0))
+  const near = [i - 1, i, i + 1, i + 2].map((j) => (j + n) % n),
+    onWall = (it) => {
+      const r = ((it.r || 0) * Math.PI) / 180,
+        c = [it.x + it.w / 2 - A[0], it.y + it.d / 2 - A[1]],
+        t = dot(c, e)
+      return Math.abs(dot([Math.cos(r), Math.sin(r)], e)) > 0.99 && t > 0 && t < L && Math.abs(dot(c, nv)) <= it.d / 2 + 8
+    }
+  return {
+    i,
+    pts,
+    nv,
+    sa,
+    sb,
+    lo: Math.min(lo, 0),
+    hi: Math.max(hi, 0),
+    // A wall along the grid snaps to grid lines and to the corners of other walls.
+    ax: A[0] === B[0] || A[1] === B[1],
+    w0: dot(A, nv),
+    lines: S.rooms.flatMap((m) => m.pts.filter((_, j) => m !== o || !near.includes(j)).map((q) => dot(q, nv))),
+    kids: S.items
+      .filter((it) => (it.t === 'door' || it.t === 'window') && onWall(it))
+      .map((it) => ({ i: it, x: it.x, y: it.y })),
+  }
+}
+function wallPts(g, d) {
+  const n = g.pts.length,
+    r1 = (v) => Math.round(v * 10) / 10,
+    mv = (q, s) => {
+      const [x, y] = s ? [(s.u[0] * d) / s.c, (s.u[1] * d) / s.c] : [g.nv[0] * d, g.nv[1] * d]
+      return [r1(q[0] + x), r1(q[1] + y)]
+    }
+  if (!d) return { pts: g.pts.map((p) => [...p]), hw: g.i }
+  const pts = []
+  let hw = g.i
+  g.pts.forEach((p, j) => {
+    if (j === g.i) {
+      if (!g.sa) pts.push([...p])
+      hw = pts.length
+      pts.push(mv(p, g.sa))
+    } else if (j === (g.i + 1) % n) {
+      pts.push(mv(p, g.sb))
+      if (!g.sb) pts.push([...p])
+    } else pts.push([...p])
+  })
+  return { pts, hw }
+}
+// Resize cursor pointing across the wall from a to b.
+function wallCursor(a, b) {
+  const g = ((((Math.atan2(b[0] - a[0], a[1] - b[1]) * 180) / Math.PI) % 180) + 180) % 180
+  return g < 22.5 || g >= 157.5 ? 'ew-resize' : g < 67.5 ? 'nwse-resize' : g < 112.5 ? 'ns-resize' : 'nesw-resize'
 }
 function act(a) {
   const o = selObj(),
@@ -1159,6 +1252,14 @@ svg.addEventListener('pointerdown', (e) => {
       renderInsp()
       return
     }
+    if (hn[0] === 'w') {
+      const i = +hn.slice(1)
+      ui.vsel = null
+      drag = { m: 'w', g: wallDrag(o, i), hw: i, p, snap, moved: false }
+      renderPlan()
+      renderInsp()
+      return
+    }
     drag = {
       m: hn,
       p,
@@ -1263,6 +1364,28 @@ svg.addEventListener('pointermove', (e) => {
       }
     }
     o.pts[vi] = [x, y]
+  } else if (drag.m === 'w') {
+    const g = drag.g,
+      raw = dx * g.nv[0] + dy * g.nv[1]
+    let d = sn(raw)
+    if (g.ax) {
+      const w = g.w0 + raw
+      let best = 9 / ui.view.k
+      d = sn(w) - g.w0
+      for (const c of g.lines)
+        if (Math.abs(w - c) < best) {
+          best = Math.abs(w - c)
+          d = c - g.w0
+        }
+    }
+    d = clamp(d, g.lo, g.hi)
+    const r = wallPts(g, d)
+    o.pts = r.pts
+    drag.hw = r.hw
+    for (const c of g.kids) {
+      c.i.x = Math.round((c.x + g.nv[0] * d) * 10) / 10
+      c.i.y = Math.round((c.y + g.nv[1] * d) * 10) / 10
+    }
   } else if (drag.m === 'rot') {
     const ang = (Math.atan2(p.y - (a.y + a.d / 2), p.x - (a.x + a.w / 2)) * 180) / Math.PI + 90
     o.r = (((e.altKey ? Math.round(ang) : Math.round(ang / 15) * 15) % 360) + 360) % 360
@@ -1286,6 +1409,7 @@ const endDrag = (e) => {
     renderInsp()
   }
   if (drag.moved) persist()
+  if (drag.m === 'w') sched()
   drag = null
 }
 svg.addEventListener('dblclick', (e) => {

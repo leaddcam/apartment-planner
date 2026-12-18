@@ -1,4 +1,4 @@
-import { load, save, watchSaveProblem } from './storage.js'
+import { load, save, watchSaveProblem, hosted } from './storage.js'
 
 // Labels the cells of tables with class "stack" so they read as cards on a phone.
 new MutationObserver(() => {
@@ -2566,7 +2566,7 @@ function openShop(id, pre = {}, link = null) {
 }
 function openBackup() {
   df.dataset.mode = 'bk'
-  df.innerHTML = `<h2>Your data</h2><p class="mut">Everything is saved in the saved-data folder of this project, with older copies in saved-data/backups. You can also copy everything as text here, to move it or keep it elsewhere.</p>
+  df.innerHTML = `<h2>Your data</h2><p class="mut">${hosted ? 'Everything is saved in this browser only, on this device. Copy it as text here to keep it safe or move it to another device or browser.' : 'Everything is saved in the saved-data folder of this project, with older copies in saved-data/backups. You can also copy everything as text here, to move it or keep it elsewhere.'}</p>
  <button type="button" class="pri" data-d="copy">Copy backup</button>
  <div class="fld" style="margin-top:16px"><label for="d-rest">Restore from a backup</label><textarea id="d-rest" rows="4" placeholder="Paste a copied backup here"></textarea></div>
  <button type="button" data-d="restore">Restore</button>
@@ -3933,9 +3933,18 @@ function boot() {
   const h = location.hash.slice(1)
   if (TABS.includes(h)) ui.tab = h
   if (!TABS.includes(ui.tab)) ui.tab = 'plan'
+  if (hosted)
+    $('#warn').textContent =
+      "This browser's storage is full, so recent changes aren't kept. Remove some photos from the mood boards, or use Backup to keep a copy."
   watchSaveProblem((p) => {
     $('#warn').hidden = !p
-    $('#saved').textContent = p ? 'Only in this browser' : 'Saved to disk'
+    $('#saved').textContent = hosted
+      ? p
+        ? 'Not saved'
+        : 'Saved in this browser'
+      : p
+        ? 'Only in this browser'
+        : 'Saved to disk'
   })
   render()
   if (!st) persist()

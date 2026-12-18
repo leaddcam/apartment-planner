@@ -35,6 +35,12 @@ Vil du ha dataene et annet sted, sett miljøvariabelen `APARTMENT_PLANNER_DATA` 
 
 Lagringen virker bare når appen kjører med `npm run dev` eller `npm run preview`. Åpner du `dist/index.html` direkte, finnes ikke `/api/saved`, og endringene blir bare i nettleseren.
 
+## GitHub Pages
+
+`.github/workflows/pages.yml` bygger appen med `npm run build:pages` og legger den ut på `https://leaddcam.github.io/apartment-planner/` ved hver push til `main`. Første gang må **Settings → Pages → Source** settes til **GitHub Actions**.
+
+Den versjonen har ingen server, så alt lagres bare i nettleseren, også bildene, og hver nettleser har sin egen kopi. Bruk **Backup** for å flytte en plan mellom enheter eller ta vare på den. Siden er offentlig, men planene ligger ikke i repoet (`saved-data/` er utelatt), så de som åpner den, får eksempelleiligheten.
+
 ## Flytte data fra Claude-versjonen
 
 Planleggeren i Claude lagrer i nettleseren der. Åpne den, trykk **Backup → Copy backup**, åpne denne versjonen, trykk **Backup**, lim inn i feltet og trykk **Restore**. Da havner alt, også bildene, i `saved-data/`.

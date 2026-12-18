@@ -2,10 +2,14 @@
 // app's own server (server/savedData.js). The browser keeps a copy too, written
 // straight away, which covers the moment before a change reaches the disk and
 // any time the disk can't be reached.
+//
+// The GitHub Pages version (built with --mode pages) has no server, so there the
+// browser's copy is the only one, photos included.
 
 const PREFIX = 'apartment-planner.'
 const KEYS = ['plan', 'ui', 'images']
 const ADDRESS = '/api/saved'
+export const hosted = import.meta.env.MODE === 'pages'
 const SAVE_DELAY_MS = 300
 const RETRY_MS = 5000
 
@@ -21,6 +25,8 @@ let timer
 const onDisk = new Map()
 const waiting = new Map()
 const listeners = new Set()
+// Keys the browser refused to store (hosted version only), usually because it's full.
+const refused = new Set()
 
 function setProblem(next) {
   if (problem === next) return
@@ -46,10 +52,10 @@ function writeBrowser(key, value) {
   }
 }
 
-// Photos stay out of the browser. Its store is small, and filling it would stop
-// the plan being copied there.
+// Photos stay out of the browser when there is a disk. Its store is small, and
+// filling it would stop the plan being copied there.
 function copyToBrowser(key, text) {
-  return key !== 'images' && writeBrowser(PREFIX + key, text)
+  return (hosted || key !== 'images') && writeBrowser(PREFIX + key, text)
 }
 
 function readBrowserCopy() {
@@ -113,6 +119,11 @@ async function send() {
 // written to them, so a damaged file is never replaced by this browser's copy.
 export async function connectStorage() {
   const browser = readBrowserCopy()
+  if (hosted) {
+    memory = browser
+    ready = true
+    return
+  }
   try {
     const response = await fetch(ADDRESS)
     if (!response.ok) throw new Error('Reading saved data failed')
@@ -150,6 +161,12 @@ export function save(key, value) {
   if (!ready) return
   memory[key] = value
   const text = JSON.stringify(value)
+  if (hosted) {
+    if (copyToBrowser(key, text)) refused.delete(key)
+    else refused.add(key)
+    setProblem(refused.size > 0)
+    return
+  }
   if (onDisk.get(key) === text && !waiting.has(key)) return
   if (copyToBrowser(key, text)) markUnsynced(key, true)
   if (!connected) return
@@ -157,7 +174,7 @@ export function save(key, value) {
   schedule(SAVE_DELAY_MS)
 }
 
-// Calls back now and whenever saving to disk starts or stops failing.
+// Calls back now and whenever saving starts or stops failing.
 export function watchSaveProblem(listener) {
   listeners.add(listener)
   listener(problem)

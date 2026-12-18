@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Apartment planner</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <h1>Apartment planner</h1>
+      <input id="pname" aria-label="Project name" value="My apartment" />
+      <nav class="tabs" aria-label="Sections">
+        <a href="#plan">Floor plan</a><a href="#shopping">Shopping list</a><a href="#palettes">Palettes</a
+        ><a href="#boards">Mood boards</a>
+      </nav>
+      <div class="st"><span id="saved">Saved on this device</span><button id="bk">Backup</button></div>
+    </header>
+    <p class="warn" id="warn" hidden>
+      Can’t reach the saved-data folder, so recent changes are only in this browser. Start the app with npm
+      run dev.
+    </p>
+    <main id="main">
+      <section id="v-plan" class="view" aria-label="Floor plan">
+        <aside class="lib" id="lib" aria-label="Furniture library"></aside>
+        <div class="stage" id="stage">
+          <svg id="plan" role="img" aria-label="Floor plan" preserveAspectRatio="xMinYMin meet"></svg>
+          <div class="ehint" id="ehint" hidden>
+            <div><b>Start with a room</b>Press “Add room”, then drag its corners to size it.</div>
+          </div>
+          <div class="tools">
+            <button data-act="undo" title="Undo (Ctrl+Z)">Undo</button
+            ><button data-act="redo" title="Redo (Ctrl+Shift+Z)">Redo</button
+            ><button data-act="zout" aria-label="Zoom out">−</button
+            ><button data-act="zin" aria-label="Zoom in">+</button><button data-act="fit">Fit</button
+            ><button data-act="3d" title="See the selected room in 3D">3D view</button
+            ><button data-act="snap" id="t-snap" title="Snap to 5 cm">Snap</button
+            ><button data-act="labels" id="t-lab">Labels</button>
+          </div>
+          <div class="scale" id="scale"></div>
+          <div class="snote" id="snote" hidden>
+            Sample apartment<button data-act="empty">Start empty</button
+            ><button data-act="keep" aria-label="Hide note">Keep</button>
+          </div>
+        </div>
+        <aside class="insp" id="insp" aria-label="Details"></aside>
+      </section>
+
+      <section id="v-shopping" class="view" aria-label="Shopping list"></section>
+
+      <section id="v-palettes" class="view" aria-label="Palettes"></section>
+
+      <section id="v-boards" class="view" aria-label="Mood boards"></section>
+    </main>
+
+    <div id="v3" hidden role="dialog" aria-label="3D view">
+      <div class="v3bar">
+        <h2>3D view</h2>
+        <select id="v3room" aria-label="Room to show"></select>
+        <div class="grp">
+          <button data-v3="orbit">Overview</button><button data-v3="top">From above</button
+          ><button data-v3="eye">Eye level</button>
+        </div>
+        <button data-v3="walls" id="v3walls" title="Lower the walls between you and the room">
+          Cut away walls
+        </button>
+        <label for="v3h"
+          >Ceiling <input id="v3h" type="number" inputmode="numeric" min="150" max="600" /> cm</label
+        >
+        <span class="sp"></span><button data-v3="close" class="pri">Back to plan</button>
+      </div>
+      <div id="v3stage">
+        <canvas id="v3c"></canvas>
+        <div id="v3msg">Loading 3D…</div>
+        <div class="v3hint">
+          Drag to look around · right-drag or Shift-drag to move · scroll or pinch to zoom
+        </div>
+      </div>
+    </div>
+    <dialog id="dlg"><form id="dform"></form></dialog>
+    <div id="toast" role="status"></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

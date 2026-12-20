@@ -3612,16 +3612,16 @@ function build3() {
         break
       case 'door': {
         const hh = Math.min(210, H - 10)
-        B(-2, 0, d - 7, 4, hh, 14, '#ffffff')
-        B(w - 2, 0, d - 7, 4, hh, 14, '#ffffff')
-        B(-2, hh - 4, d - 7, w + 4, 4, 14, '#ffffff')
+        B(-2, 0, d - 7, 4, hh, 14, c)
+        B(w - 2, 0, d - 7, 4, hh, 14, c)
+        B(-2, hh - 4, d - 7, w + 4, 4, 14, c)
         // the leaf turns on its hinge at the wall: shut it fills the opening, open it
         // stands square to the wall, swung into the room
         const hp = new THREE.Group()
         hp.position.set(2, 0, d)
         q.add(hp)
         const dr = { i, hp, cur: i.shut ? 0 : Math.PI / 2 },
-          parts = [add(new THREE.BoxGeometry(w - 4, hh - 4, 4), M('#f0ebe3'), (w - 4) / 2, (hh - 4) / 2, 0, hp)]
+          parts = [add(new THREE.BoxGeometry(w - 4, hh - 4, 4), M(c), (w - 4) / 2, (hh - 4) / 2, 0, hp)]
         for (const z of [-4, 4]) parts.push(add(new THREE.SphereGeometry(2.5, 12, 8), M('#a39a8c'), w - 14, 100, z, hp))
         for (const m of parts) m.userData.door = dr
         hp.rotation.y = dr.cur
